@@ -3,3 +3,19 @@ uvicorn[standard]
 python-multipart
 python-dotenv
 groq
+
+# Local extraction layer (app/core/tatr_extractor.py): Table Transformer + TrOCR.
+# Install torch/torchvision with CUDA first, from https://pytorch.org (pick your CUDA version).
+torch
+torchvision
+transformers>=4.40
+timm
+pillow
+numpy
+
+# PDF input (app/core/document.py)
+pypdfium2
+pdfplumber
+
+# Only for scripts/make_pdf_samples.py
+reportlab

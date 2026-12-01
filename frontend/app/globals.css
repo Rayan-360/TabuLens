@@ -163,8 +163,70 @@ img { max-width: 100%; display: block; }
 .totals .grand td { padding-top: 15px; }
 .totals .grand .lbl { font-weight: 500; color: var(--ink); }
 .totals .grand .g { font-family: var(--font-serif); font-weight: 600; font-size: 22px; letter-spacing: -0.01em; }
-.num { font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .num.flag { color: var(--bad); font-weight: 600; }
+
+/* human review */
+.btn.sm { padding: 6px 12px; font-size: 13px; }
+.review { margin-top: 16px; padding: 14px 17px; border-radius: var(--r-sm); background: var(--surface);
+  border: 1px solid var(--hair); border-left: 3px solid var(--hair-strong); box-shadow: var(--lift-sm); }
+.review.ok { border-left-color: var(--ok); }
+.review.warn { border-left-color: var(--warn); }
+.review.info { border-left-color: var(--ink-3); }
+.review-h { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.review-t { font-weight: 600; font-size: 14.5px; }
+.review.ok .review-t { color: var(--ok); }
+.review.warn .review-t { color: var(--warn); }
+.review-busy { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 13px; }
+.review-busy svg { width: 14px; height: 14px; }
+.review-actions { margin-left: auto; }
+.review-p, .review-hint { margin: 6px 0 0; color: var(--ink-2); font-size: 13.5px; }
+.review-hint { color: var(--ink-3); }
+.review-l { margin: 6px 0 0; padding-left: 18px; color: var(--ink); font-size: 13.5px; }
+.review-l li { margin-bottom: 3px; }
+.review-err { margin: 6px 0 0; color: var(--bad); font-size: 13.5px; }
+.corr { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--hair); font-size: 13.5px; }
+.corr-h { font-weight: 600; margin-bottom: 4px; }
+.corr ul { margin: 0; padding-left: 18px; }
+.corr-w { color: var(--ink-2); margin-right: 8px; }
+.review-dl { margin-top: 10px; display: flex; gap: 12px; align-items: baseline; font-size: 13px; color: var(--ink-3); }
+.link { background: none; border: none; padding: 0; color: var(--accent); font: inherit; font-weight: 500; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+
+/* anomalies and insights */
+.odd-t, .num.odd { color: var(--warn); }
+.num.odd { font-weight: 600; }
+.prov { margin-left: 8px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--hair-strong); color: var(--warn); font-size: 11.5px; white-space: nowrap; }
+.formula { color: var(--ink-3); font-size: 12.5px; white-space: normal; }
+
+/* correctable numbers */
+.cell-edit { background: none; border: none; padding: 2px 4px; margin: -2px -4px; font: inherit; color: inherit;
+  border-radius: 5px; cursor: text; }
+.cell-edit:hover { background: var(--paper-2); box-shadow: inset 0 0 0 1px var(--hair-strong); }
+.cell-edit:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cell-input { width: 9ch; text-align: right; font: inherit; font-variant-numeric: tabular-nums; padding: 3px 6px;
+  border: 1px solid var(--accent); border-radius: 5px; background: var(--surface); color: var(--ink); }
+.num.edited { text-decoration: underline dotted var(--accent); text-underline-offset: 4px; }
+.empty { color: var(--hair-strong); }
+
+/* table picker: documents with several tables */
+.picker { display: flex; gap: 10px; flex-wrap: wrap; padding-top: 22px; }
+.pick { display: flex; align-items: center; gap: 10px; padding: 9px 14px 9px 11px; border-radius: var(--r-sm);
+  border: 1px solid var(--hair); background: var(--surface); color: var(--ink-2); font: inherit; font-size: 13.5px;
+  cursor: pointer; text-align: left; transition: border-color .15s, box-shadow .15s; }
+.pick:hover { border-color: var(--hair-strong); }
+.pick.on { border-color: var(--ink-3); box-shadow: var(--lift-sm); color: var(--ink); }
+.pick b { font-weight: 600; margin-right: 8px; }
+.pick-p { color: var(--ink-3); font-size: 12.5px; }
+.pick-s { display: inline-flex; }
+.pick-s.ok { color: var(--accent); }
+.pick-s.bad { color: var(--bad); }
+
+/* generic financial table (balance sheet, P&L, ...) */
+.inv.gen td { padding: 9px 0; font-size: 14.5px; }
+.inv.gen td.desc { text-transform: none; }
+.inv.gen tr.sec td { padding-top: 16px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); border-bottom-color: transparent; }
+.inv.gen tr.tot td { font-weight: 600; border-top: 1px solid var(--hair-strong); }
+.tick { color: var(--ok); font-size: 11px; margin-right: 7px; }
 
 /* ---------- confidence ---------- */
 .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-left: 9px; vertical-align: middle; }
