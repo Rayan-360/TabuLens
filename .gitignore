@@ -5,6 +5,11 @@ __pycache__/
 venv/
 backend/.env
 
+# saved documents: private, never commit
+backend/data/
+*.db
+*.db-journal
+
 # node / next
 node_modules/
 .next/

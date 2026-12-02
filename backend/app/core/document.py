@@ -11,6 +11,7 @@ Rendering: pypdfium2. Text layer: pdfplumber. Both permissively licensed.
 
 from __future__ import annotations
 
+import base64
 import io
 from dataclasses import dataclass
 
@@ -18,6 +19,7 @@ from PIL import Image
 
 MAX_PAGES = 20        # a longer PDF is cut here (annual reports: upload the relevant pages)
 RENDER_SCALE = 2.0    # 144 DPI: enough detail for the table models and OCR
+PREVIEW_WIDTH = 1100
 MIN_WORDS = 5         # fewer words than this on a page = scanned, no usable text layer
 
 
@@ -54,6 +56,15 @@ def reading_order(words: list[dict]) -> str:
         else:
             lines.append([w])
     return " ".join(w["text"] for line in lines for w in sorted(line, key=lambda w: w["x0"]))
+
+
+def preview(image: Image.Image) -> str:
+    """A page image as a small JPEG data URL, for showing the page next to its tables."""
+    if image.width > PREVIEW_WIDTH:
+        image = image.resize((PREVIEW_WIDTH, round(image.height * PREVIEW_WIDTH / image.width)))
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", quality=80)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
 def is_pdf(data: bytes, mime_type: str = "") -> bool:

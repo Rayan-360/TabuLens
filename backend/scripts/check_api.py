@@ -1,0 +1,131 @@
+"""End-to-end check of the API with the real models and a TEMPORARY database.
+
+Your saved documents are never touched. Needs httpx (pip install httpx).
+
+    cd backend
+    python scripts/check_api.py
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from functools import partial
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+IMGS = BACKEND.parent / "imgs"
+sys.path.insert(0, str(BACKEND))
+
+
+def main() -> None:
+    from fastapi.testclient import TestClient
+
+    import app.main as api
+
+    c = TestClient(api.app, base_url="http://localhost")      # no startup: models load on first use
+
+    def upload(path: Path, name: str, mime: str, **kw):
+        return c.post("/extract", files={"file": (name, path.read_bytes(), mime)}, **kw)
+
+    def code(r, expected: int):
+        assert r.status_code == expected, (r.status_code, r.text[:300])
+        return r
+
+    # Upload -> saved, with a safe name and a page preview even for an image.
+    source = IMGS / "balance_sheet_error.png"
+    doc = code(upload(source, "C:\\some folder\\bal\u00e9 <b>.png", "image/png"), 200).json()
+    assert doc["name"] == "bal\u00e9 <b>.png" and doc["page_images"]["1"].startswith("data:image/jpeg")
+    assert c.get(f"/documents/{doc['id']}").json() == doc
+    item = doc["items"][0]
+    assert item["review"]["state"] == "needs_review" and item["version"] == 1
+    assert [w["index"] for w in c.get("/documents").json()[0]["waiting"]] == [0]
+
+    # Correct -> re-checked and saved. Bad input and old versions change nothing.
+    row = next(i for i, r in enumerate(item["table"]["cells"]) if r[0].upper().startswith("INVENTOR"))
+    url = f"/tables/{item['id']}"
+
+    def correct(version=1, key=f"{row}:1", value="1,860"):
+        return c.post(f"{url}/corrections", json={"version": version, "key": key, "value": value})
+
+    for bad in ({"value": "abc"}, {"value": ""}, {"key": "0:0"}, {"key": "x" * 99}, {"value": "1" * 200}):
+        code(correct(**bad), 422)
+    assert c.get(f"/documents/{doc['id']}").json() == doc
+    fixed = code(correct(), 200).json()
+    assert fixed["validation"]["status"] == "ok" and fixed["version"] == 2 and not fixed["reviewed"]
+    assert [(x["from"], x["to"]) for x in fixed["corrections"]] == [("1,680", "1,860")]
+    assert len(c.get("/documents").json()[0]["waiting"]) == 1                   # passes, but not signed off
+    s = c.get("/documents").json()[0]["summaries"]
+    assert len(s) == 1 and (s[0]["failed"], s[0]["corrections"], s[0]["reviewed"], s[0]["checks_run"]) == (0, 1, False, True), s
+    box = fixed["table"]["bbox_norm"]
+    assert 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1, box
+    code(correct(), 409)
+    code(c.put(f"{url}/reviewed", json={"version": 1, "reviewed": True}), 409)
+
+    # Sign off -> leaves the review list and survives a reload; a new edit withdraws it.
+    signed = code(c.put(f"{url}/reviewed", json={"version": 2, "reviewed": True}), 200).json()
+    assert signed["reviewed"] and signed["reviewed_at"]
+    assert c.get("/documents").json()[0]["summaries"][0]["reviewed"] is True
+    assert c.get("/documents").json()[0]["waiting"] == []
+    assert c.get(f"/documents/{doc['id']}").json()["items"][0] == signed
+    undone = code(correct(version=3, value="1,680"), 200).json()
+    assert not undone["reviewed"] and undone["corrections"] == [] and undone["table"] == item["table"]
+    assert undone["validation"] == item["validation"]
+
+    # The original file comes back unchanged, always as a download.
+    f = code(c.get(f"/documents/{doc['id']}/file"), 200)
+    assert f.content == source.read_bytes()
+    assert f.headers["content-disposition"].startswith("attachment;") and f.headers["x-content-type-options"] == "nosniff"
+    assert "<" not in f.headers["content-disposition"]
+
+    # Other websites, and other host names pointing here, are refused.
+    for origin in ("https://evil.example", "null", "http://localhost:3000.evil.example"):
+        h = {"Origin": origin}
+        code(c.get("/documents", headers=h), 403)
+        code(upload(source, "a.png", "image/png", headers=h), 403)
+        code(c.delete(f"/documents/{doc['id']}", headers=h), 403)
+    code(c.get("/documents", headers={"Host": "evil.example"}), 400)
+    for origin in api.ORIGINS:
+        r = code(c.options(f"/documents/{doc['id']}", headers={"Origin": origin, "Access-Control-Request-Method": "DELETE"}), 200)
+        assert r.headers["access-control-allow-origin"] == origin
+
+    # A digital PDF and an invoice: several tables, and the other correction path.
+    pdf = code(upload(IMGS / "annual_report_extract.pdf", "report.pdf", "application/pdf"), 200).json()
+    assert [i["page"] for i in pdf["items"]] == [2, 3] and set(pdf["page_images"]) == {"2", "3"}
+    inv = code(upload(IMGS / "invoice_error.png", "invoice.png", "image/png"), 200).json()["items"][0]
+    r = code(c.post(f"/tables/{inv['id']}/corrections", json={"version": 1, "key": "line:2:unit_price", "value": "75"}), 200).json()
+    assert r["validation"]["status"] == "ok" and r["corrections"][0]["to"] == "75", r["corrections"]
+
+    # Questions: the model is replaced here, so this checks everything around it.
+    real = api.ask.answer
+    api.ask.answer = partial(real, choose=lambda q, options: [0], confirm=lambda q, row: True)
+    try:
+        r = code(c.post("/ask", json={"question": "unit price of the monitor arm in the invoice"}), 200).json()
+        assert r["state"] == "answered" and r["answers"][0]["document"] == "invoice.png", r
+        r = code(c.post("/ask", json={"question": "What was revenue in 2025?", "document_id": pdf["id"]}), 200).json()
+        assert [(a["value"], a["column"], a["table_index"]) for a in r["answers"]] == [("12,400", "FY2025", 1)], r
+        assert code(c.post("/ask", json={"question": "revenue in 1999"}), 200).json()["state"] == "not_found"
+        code(c.post("/ask", json={"question": "revenue", "document_id": "missing"}), 404)
+        for bad in ({"question": ""}, {"question": "x" * 501}, {}):
+            code(c.post("/ask", json=bad), 422)
+        code(c.post("/ask", json={"question": "revenue"}, headers={"Origin": "https://evil.example"}), 403)
+    finally:
+        api.ask.answer = real
+
+    # A file that cannot be read is not saved.
+    code(c.post("/extract", files={"file": ("a.txt", b"hello", "text/plain")}), 422)
+    assert [d["name"] for d in c.get("/documents").json()] == ["invoice.png", "report.pdf", "bal\u00e9 <b>.png"]
+
+    # Deleting removes everything.
+    code(c.delete(f"/documents/{doc['id']}"), 204)
+    for r in (c.get(f"/documents/{doc['id']}"), c.get(f"/documents/{doc['id']}/file"),
+              c.delete(f"/documents/{doc['id']}"), correct(version=4)):
+        code(r, 404)
+    print("API check passed: save, reopen, correct, sign off, conflicts, downloads, other sites refused, questions, delete")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["TABULENS_DB"] = str(Path(tmp) / "check.db")
+        main()

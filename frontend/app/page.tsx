@@ -1,61 +1,50 @@
 "use client";
 
-import { useState } from "react";
-import { revalidate, submitDocument } from "@/lib/api";
-import type { Correction, ExtractResult, Item, Table, Validation } from "@/lib/types";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  UploadDropzone, SamplePicker, ResultsTable, ValidationSummary, StatusLine, ConfidenceLegend, IconMark,
-  TablePicker, ReviewPanel, AnalyticsPanel,
+  ApiError, correctCell, deleteDocument, getDocument, listDocuments, setReviewed, submitDocument,
+} from "@/lib/api";
+import { changeText, coverageText, signOffText, tableState } from "@/lib/status";
+import type { Doc, DocSummary, Item, Table } from "@/lib/types";
+import { AskPage } from "./ask";
+import { Bench } from "./bench";
+import {
+  Documents, FILTERS, Icon, Mark, ProofDemo, Samples, Skeleton, TableLink, ThemeSwitch, Upload, transition,
+  type FilterId, type IconName,
 } from "./components";
 
-type Result = ExtractResult & { _ms: number };
+/* The address decides what is shown, so refresh, Back and links all work:
+   #/  ·  #/documents/<filter>  ·  #/ask  ·  #/ask/<id>  ·  #/doc/<id>  ·  #/doc/<id>/<table index>
+   Older links still work: #/review and #/history open Documents. */
+type Route =
+  | { view: "home" }
+  | { view: "documents"; filter: FilterId }
+  | { view: "ask"; documentId: string }
+  | { view: "doc"; id: string; index: number | null };
 
-/** Older backends return a single table; treat it as a one-item document. */
-function itemsOf(r: Result): Item[] {
-  return r.items?.length ? r.items : [{ page: 1, table: r.table, validation: r.validation }];
+function parseRoute(hash: string): Route {
+  const [, view, id, index] = hash.replace(/^#/, "").split("/");
+  if (view === "documents") return { view, filter: FILTERS.find((f) => f.id === id)?.id ?? "open" };
+  if (view === "review") return { view: "documents", filter: "open" };
+  if (view === "history") return { view: "documents", filter: "all" };
+  if (view === "ask") return { view, documentId: id ?? "" };
+  if (view === "doc" && id) return { view, id, index: /^\d+$/.test(index ?? "") ? Number(index) : null };
+  return { view: "home" };
 }
 
-/** Status across every table in the document, for the header line. */
-function overall(items: Item[]): Validation {
-  const issues = items.flatMap((it) => it.validation.issues || []);
-  return { status: issues.length ? "error" : "ok", issues };
-}
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function parseAmount(text: string): number {
-  const t = text.replace(/[$,\s]/g, "");
-  const neg = /^\(.*\)$/.test(t);
-  const n = Number(t.replace(/[()]/g, ""));
-  if (!t || Number.isNaN(n)) throw new Error(`"${text}" is not a number.`);
-  return neg ? -n : n;
-}
-
-/** A copy of the table with one corrected cell; a corrected cell counts as fully confident. */
-function applyCorrection(table: Table, key: string, to: string): Table {
-  const t = structuredClone(table) as Table;
-  if (t.kind === "generic") {
-    const [r, c] = key.split(":").map(Number);
-    t.cells[r][c] = to;
-    if (t.confidence?.[r]) t.confidence[r][c] = 1;
-    return t;
-  }
-  const value = parseAmount(to);
-  const [kind, a, b] = key.split(":");
-  if (kind === "line") {
-    const line = t.line_items[Number(a)];
-    (line as unknown as Record<string, number>)[b] = value;
-    line.confidence = { ...(line.confidence || {}), [b]: 1 };
-  } else {
-    (t as unknown as Record<string, number>)[a] = value;
-    const tc = (t as unknown as { totals_confidence?: Record<string, number> });
-    tc.totals_confidence = { ...(tc.totals_confidence || {}), [a]: 1 };
-  }
-  return t;
+/** The table named in the address, else the first one still needing a person, else the first. */
+function pickTable(doc: Doc, index: number | null): number {
+  if (index !== null && index < doc.items.length) return index;
+  return Math.max(0, doc.items.findIndex((it) => !it.reviewed && it.review.state === "needs_review"));
 }
 
 function csvOf(table: Table): string {
   const esc = (v: unknown) => {
-    const s = v == null ? "" : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    let s = v == null ? "" : String(v);
+    if (/^[=+@\t\r]/.test(s)) s = `'${s}`;          // text from a document must not run as a spreadsheet formula
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   if (table.kind === "generic") return table.cells.map((r) => r.map(esc).join(",")).join("\n");
   const rows: unknown[][] = [["Description", "Qty", "Unit price", "Line total"],
@@ -72,180 +61,242 @@ function download(name: string, text: string, type: string) {
 }
 
 export default function Home() {
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<Result | null>(null);
-  const [items, setItems] = useState<Item[]>([]);
-  const [fileName, setFileName] = useState("document");
-  const [preview, setPreview] = useState<string | null>(null);
-  const [isPdf, setIsPdf] = useState(false);
-  const [selected, setSelected] = useState(0);
-  const [checking, setChecking] = useState(false);
-  const [reviewError, setReviewError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [route, setRoute] = useState<Route | null>(null);      // null until the address is read
+  const [reading, setReading] = useState<string | null>(null); // the name of the file being read
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const [doc, setDoc] = useState<Doc | null>(null);
+  const [docError, setDocError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [stale, setStale] = useState(false);                   // the server may hold something newer
+  const [changeError, setChangeError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);   // what the last correction changed
+
+  const [docs, setDocs] = useState<DocSummary[] | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const read = () => { setRoute(parseRoute(window.location.hash)); setChangeError(null); setNotice(null); };
+    const move = () => { transition(read); };
+    read();
+    window.addEventListener("hashchange", move);
+    return () => window.removeEventListener("hashchange", move);
+  }, []);
+
+  // Only the newest list request may update the page.
+  const listRequest = useRef(0);
+  const refreshList = useCallback(async () => {
+    const mine = ++listRequest.current;
+    try {
+      const list = await listDocuments();
+      if (mine === listRequest.current) { setDocs(list); setListError(null); }
+    } catch (e) {
+      if (mine === listRequest.current) setListError(message(e));
+    }
+  }, []);
+
+  const view = route?.view;
+  const docId = route?.view === "doc" ? route.id : null;
+
+  // Refreshes the review count too, which is shown on every page.
+  useEffect(() => { if (view) refreshList(); }, [view, docId, refreshList]);
+
+  useEffect(() => {
+    if (!docId) return;
+    let outdated = false;                                       // ignore the answer if the address changed
+    setDocError(null);
+    setStale(false);
+    setDoc((d) => (d?.id === docId ? d : null));
+    getDocument(docId).then((d) => { if (!outdated) setDoc(d); })
+      .catch((e) => { if (!outdated) { setDoc(null); setDocError(message(e)); } });
+    return () => { outdated = true; };
+  }, [docId]);
+
+  // Pin the table that was opened. Otherwise correcting or signing off a table would
+  // re-run the "first one needing review" choice and jump to a different table.
+  useEffect(() => {
+    if (route?.view !== "doc" || route.index !== null || doc?.id !== route.id) return;
+    const index = pickTable(doc, null);
+    window.history.replaceState(null, "", `#/doc/${route.id}/${index}`);
+    setRoute({ ...route, index });
+  }, [route, doc]);
+
+  const docName = docId && doc?.id === docId ? doc.name : null;
+  useEffect(() => {
+    const page = docName ?? { home: "Add a document", documents: "Documents", ask: "Ask", doc: "Document" }[view ?? "home"];
+    document.title = `${page} · TabuLens`;
+  }, [view, docName]);
 
   async function handleFile(file: File) {
-    setBusy(true); setError(null); setResult(null); setItems([]); setSelected(0); setReviewError(null);
-    const pdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    setIsPdf(pdf);
-    setFileName(file.name.replace(/\.[^.]+$/, "") || "document");
-    setPreview((p) => { if (p) URL.revokeObjectURL(p); return pdf ? null : URL.createObjectURL(file); });
+    if (reading) return;
+    setReading(file.name); setUploadError(null);
     try {
-      const r = await submitDocument(file);
-      const its = itemsOf(r);
-      // Start on the first table that needs a person, if any.
-      const first = its.findIndex((it) => it.review?.state === "needs_review" || it.validation.status === "error");
-      setSelected(first < 0 ? 0 : first);
-      setItems(its);
-      setResult(r);
+      const saved = await submitDocument(file);
+      if (parseRoute(window.location.hash).view === "home") {
+        setDoc(saved);
+        window.location.hash = `#/doc/${saved.id}`;
+      } else {
+        refreshList();                                          // they moved on: it is in Documents
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally { setBusy(false); }
+      setUploadError(message(e));
+    } finally { setReading(null); }
   }
 
-  function reset() {
-    setResult(null); setItems([]); setError(null); setSelected(0); setReviewError(null);
-    setPreview((p) => { if (p) URL.revokeObjectURL(p); return null; });
-  }
-
-  function updateItem(i: number, patch: Partial<Item>) {
-    setItems((all) => all.map((it, k) => (k === i ? { ...it, ...patch } : it)));
-  }
-
-  /** A reviewer corrected one cell: record it, then re-check the whole table. */
-  async function onEdit(key: string, where: string, from: string, to: string) {
-    const i = selected;
-    const it = items[i];
-    setReviewError(null);
-    let table: Table;
+  /** Save one change to one table, then show exactly what the server stored. */
+  async function change(documentId: string, action: () => Promise<Item>, describe?: (next: Item) => string): Promise<boolean> {
+    setChangeError(null); setNotice(null); setSaving(true);
     try {
-      table = applyCorrection(it.table, key, to);
+      const next = await action();
+      setDoc((d) => (d?.id === documentId ? { ...d, items: d.items.map((it) => (it.id === next.id ? next : it)) } : d));
+      setNotice(describe ? describe(next) : null);
+      return true;
     } catch (e) {
-      setReviewError(e instanceof Error ? e.message : String(e));
-      return;
+      setChangeError(message(e));
+      // After a conflict or a lost connection, what is on screen may no longer be what is saved.
+      if (!(e instanceof ApiError) || e.status === 0 || e.status === 409 || e.status >= 500) await reload(documentId);
+      return false;
+    } finally {
+      setSaving(false);
+      refreshList();
     }
-    const prev = it.corrections || [];
-    const existing = prev.find((c) => c.key === key);
-    const original = existing ? existing.from : from;
-    const corrections: Correction[] = original === to
-      ? prev.filter((c) => c.key !== key)                                    // changed back: no correction
-      : existing ? prev.map((c) => (c.key === key ? { ...c, to } : c)) : [...prev, { key, where, from, to }];
-    updateItem(i, { table: table as Item["table"], corrections, reviewed: false,
-      analytics: undefined });                     // never show insights computed from the old value
-    setChecking(true);
-    try {
-      const { validation, review, analytics } = await revalidate(table);
-      updateItem(i, { validation, review, analytics });
-    } catch (e) {
-      setReviewError(e instanceof Error ? e.message : String(e));
-    } finally { setChecking(false); }
   }
 
-  function onDownload(fmt: "json" | "csv") {
-    const it = items[selected];
-    const base = `${fileName}-page${it.page}-table${selected + 1}${it.corrections?.length ? "-corrected" : ""}`;
-    if (fmt === "csv") return download(`${base}.csv`, csvOf(it.table), "text/csv");
+  async function reload(documentId: string) {
+    try {
+      const latest = await getDocument(documentId);
+      setDoc((d) => (d?.id === documentId ? latest : d));
+      setStale(false);
+    } catch { setStale(true); }
+  }
+
+  const correct = (documentId: string) => (item: Item, key: string, value: string) =>
+    change(documentId, () => correctCell(item, key, value), (next) =>
+      `Saved. ${changeText(tableState(item), tableState(next))} Passing doesn’t prove the new value matches the source.`);
+
+  async function onDelete(id: string) {
+    try {
+      await deleteDocument(id);
+      setDoc((d) => (d?.id === id ? null : d));
+      await refreshList();
+    } catch (e) {
+      await refreshList();
+      setListError(message(e));
+    }
+  }
+
+  function onDownload(d: Doc, index: number, format: "json" | "csv") {
+    const it = d.items[index];
+    const s = tableState(it);
+    const base = `${d.name.replace(/\.[^.]+$/, "")}-page${it.page}-table${index + 1}${it.corrections.length ? "-corrected" : ""}`;
+    if (format === "csv") return download(`${base}.csv`, csvOf(it.table), "text/csv");
     download(`${base}.json`, JSON.stringify({
-      document: fileName, page: it.page,
-      review: { state: it.reviewed ? "reviewed" : it.review?.state, reasons: it.review?.reasons, corrections: it.corrections || [] },
-      checks: { status: it.validation.status, issues: it.validation.issues.map((x) => x.message) },
+      document: d.name, checked_at: d.created_at, page: it.page,
+      status: { sign_off: signOffText({ reviewed: it.reviewed, failed: s.failed }), coverage: coverageText(s) },
+      review: { state: it.reviewed ? "reviewed" : it.review.state, reviewed_at: it.reviewed_at,
+        reasons: it.review.reasons, low_confidence: it.review.low_confidence, corrections: it.corrections },
+      checks: { status: it.validation.status, issues: it.validation.issues.map((x) => x.message), all: it.validation.checks ?? null },
       analytics: it.analytics,
       table: it.table,
     }, null, 2), "application/json");
   }
 
-  const item = items[selected];
-  const pageImage = item && result?.page_images?.[String(item.page)];
-  const sourceImage = pageImage || (!isPdf ? preview : null);
-  const pagesNote = result && result.pages_total > result.pages_read
-    ? ` · first ${result.pages_read} of ${result.pages_total} pages read` : "";
-  const edited = new Set((item?.corrections || []).map((c) => c.key));
+  const waiting = (docs || []).flatMap((d) => d.summaries.filter((t) => t.waiting).map((t) => ({ d, t })));
+  waiting.sort((a, b) => Number(b.t.failed > 0) - Number(a.t.failed > 0));      // failed checks first
+  const links: { to: string; name: string; icon: IconName; on: boolean; count?: number }[] = [
+    { to: "#/", name: "Add document", icon: "plus", on: view === "home" },
+    { to: "#/documents/open", name: "Documents", icon: "list", on: view === "documents" || view === "doc", count: waiting.length },
+    { to: "#/ask", name: "Ask", icon: "ask", on: view === "ask" },
+  ];
+
+  const listProblem = listError && (
+    <p className="alert fail" role="alert"><Icon name="alert" /> {listError}{" "}
+      <button type="button" className="text-btn" onClick={refreshList}>Try again</button></p>
+  );
+
+  function renderHome() {
+    return (
+      <div className="home ruled"><div className="page">
+        <div className="intake">
+          <div className="hero">
+            <h1>See which numbers add up.</h1>
+            <p className="lede">Add a financial document. TabuLens reads its tables, checks the totals it can, and shows what still needs your attention.</p>
+            <Upload onFile={handleFile} reading={reading} />
+            {uploadError && <p className="alert fail" role="alert"><Icon name="alert" /> Not added. {uploadError}</p>}
+            <p className="privacy"><Icon name="lock" /> Saved on this computer but <b>not encrypted</b>. Don’t add confidential files.</p>
+          </div>
+          <ProofDemo onFile={handleFile} disabled={reading !== null} onError={setUploadError} />
+        </div>
+        {waiting.length > 0 && (
+          <section className="next-up" aria-labelledby="next-h">
+            <header><h2 id="next-h">Needs your attention</h2><a className="text-btn" href="#/documents/open">View all</a></header>
+            {waiting.slice(0, 3).map(({ d, t }) => <TableLink key={`${d.id}:${t.index}`} doc={d} t={t} name={d.name} />)}
+          </section>
+        )}
+        <Samples onFile={handleFile} disabled={reading !== null} onError={setUploadError} />
+        {listProblem}
+      </div></div>
+    );
+  }
+
+  function renderDoc(id: string, index: number | null) {
+    if (doc?.id !== id) {
+      return (
+        <div className="page">
+          {docError ? (
+            <div className="title"><h1>Can’t open this document</h1><p>{docError}</p>
+              <p><a className="btn quiet" href="#/documents/all">Go to Documents</a></p></div>
+          ) : <><h1 className="sr">Opening document</h1><Skeleton rows={8} /></>}
+        </div>
+      );
+    }
+    const selected = pickTable(doc, index);
+    return (
+      <div className="page full">
+        <Bench key={doc.items[selected].id} doc={doc} index={selected} saving={saving} stale={stale} notice={notice} error={changeError}
+          onCorrect={correct(id)}
+          onReviewed={(item, reviewed) => { change(id, () => setReviewed(item, reviewed)); }}
+          onDownload={(i, format) => onDownload(doc, i, format)}
+          onRetry={() => { setChangeError(null); reload(id); }} />
+      </div>
+    );
+  }
 
   return (
     <>
+      <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>Skip to content</a>
       <header className="topbar">
-        <div className="wrap topbar-in">
-          <span className="word"><span className="mk"><IconMark /></span>TabuLens</span>
-          <span className="tag">Financial table verification</span>
-        </div>
+        <a className="brand" href="#/" aria-label="TabuLens home"><Mark />TabuLens</a>
+        <nav className="nav" aria-label="Main">
+          {links.map((l) => (
+            <a key={l.to} href={l.to} aria-current={l.on ? "page" : undefined}>
+              {l.on && <i className="nav-marker" aria-hidden="true" />}
+              <Icon name={l.icon} /><span>{l.name}</span>
+              {!!l.count && <span className="count" title={`${l.count} to review`}>{l.count}<span className="sr"> to review</span></span>}
+            </a>
+          ))}
+        </nav>
+        {reading && view !== "home" && <span className="busy" role="status">Reading {reading}…</span>}
+        <ThemeSwitch />
       </header>
 
-      <main className="wrap">
-        {!result || !item ? (
-          <>
-            {!busy && (
-              <section className="intro">
-                <h1>Trust the numbers,<br />not <em>just</em> the text.</h1>
-                <p>
-                  TabuLens reads the financial tables in a document and checks that their
-                  arithmetic holds — surfacing the errors extraction alone leaves behind.
-                </p>
-              </section>
-            )}
-            <div style={{ maxWidth: 560, margin: "0 auto", paddingTop: busy ? 80 : 0, paddingBottom: 40 }}>
-              <UploadDropzone onFile={handleFile} busy={busy} />
-              {!busy && <SamplePicker onPick={handleFile} busy={busy} />}
-              {error && (
-                <div className="note bad" role="alert" style={{ marginTop: 16 }}>
-                  <div><div className="nt">Couldn’t read that document</div>
-                    <div style={{ color: "var(--ink-2)", fontSize: 14 }}>{error}</div></div>
-                </div>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="rise" style={{ paddingTop: 36 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between",
-              gap: 16, flexWrap: "wrap", paddingBottom: 26, borderBottom: "1px solid var(--hair)" }}>
-              <div style={{ display: "flex", alignItems: "baseline", gap: 14, flexWrap: "wrap" }}>
-                <StatusLine validation={overall(items)}
-                  unchecked={items.every((it) => it.validation.status === "ok" && it.review?.state === "unverified")} />
-                <span className="meta">
-                  {items.length} table{items.length === 1 ? "" : "s"} · read in {(result._ms / 1000).toFixed(1)}s{pagesNote}
-                </span>
-              </div>
-              <button className="btn quiet" onClick={reset}>Check another</button>
-            </div>
-
-            <TablePicker items={items} selected={selected} onSelect={(i) => { setSelected(i); setReviewError(null); }} />
-
-            <div className="results" style={{ paddingTop: 32 }}>
-              <aside className="source-sticky">
-                <div className="label">Source document{isPdf ? ` · page ${item.page}` : ""}</div>
-                {sourceImage && (
-                  <div className="source-frame">
-                    <img src={sourceImage} alt={`Page ${item.page} of the uploaded document`} />
-                  </div>
-                )}
-              </aside>
-
-              <section>
-                <ValidationSummary validation={item.validation} generic={item.table.kind === "generic"} />
-                <AnalyticsPanel analytics={item.analytics} reviewed={item.reviewed} />
-                <ReviewPanel review={item.review} unusual={item.analytics?.anomalies.length ?? 0} reviewed={item.reviewed} corrections={item.corrections || []}
-                  checking={checking} error={reviewError}
-                  onMarkReviewed={(v) => updateItem(selected, { reviewed: v })} onDownload={onDownload} />
-                <ResultsTable table={item.table} validation={item.validation}
-                  anomalies={item.analytics?.anomalies} onEdit={item.reviewed ? undefined : onEdit} edited={edited} />
-                <ConfidenceLegend />
-                <p className="foot">
-                  {item.table.source === "pdf-text"
-                    ? "Read from the PDF’s own text, so every character is exact. "
-                    : "Read from the image by OCR; the dots show how sure the reader was. "}
-                  A red figure is flagged by the checker — the arithmetic itself is wrong,
-                  regardless of how confident the reader was in that field.
-                </p>
-              </section>
-            </div>
+      <main id="main" tabIndex={-1}>
+        {route?.view === "home" && renderHome()}
+        {route?.view === "documents" && (
+          <div className="page">
+            <div className="title"><h1>Documents</h1></div>
+            {listProblem}
+            {docs ? <Documents docs={docs} filter={route.filter} onDelete={onDelete} /> : !listError && <Skeleton rows={6} />}
           </div>
         )}
+        {route?.view === "ask" && (
+          <div className="ruled"><div className="page">
+            {listProblem}
+            {docs ? <AskPage docs={docs} documentId={route.documentId} /> : !listError && <><h1 className="sr">Ask</h1><Skeleton rows={3} /></>}
+          </div></div>
+        )}
+        {route?.view === "doc" && renderDoc(route.id, route.index)}
       </main>
-
-      <footer className="pagefoot">
-        <div className="wrap pagefoot-in">
-          <span>TabuLens — verification layer for extracted financial tables</span>
-          <span>Extraction is the input. Trust is the product.</span>
-        </div>
-      </footer>
     </>
   );
 }

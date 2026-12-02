@@ -58,7 +58,10 @@ def _word_re(words) -> re.Pattern:
 
 _NON_ADDITIVE_COL_RE = _word_re(NON_ADDITIVE_COL)
 _NON_ADDITIVE_ROW_RE = _word_re(NON_ADDITIVE_ROW)
+# "Quoted prices in active markets" is the standard heading for level 1 fair values: amounts, not unit prices.
+_QUOTED_PRICES_RE = re.compile(r"\bquoted (?:market )?prices?\b")
 MAX_TOTAL_LABEL = 90       # longer "labels" are descriptions that merely mention a total
+_LEADER_DOTS_RE = re.compile(r"(?:\.\s*){2,}|…")     # "Total . . . . ." printed to fill the line
 
 
 def _decimals(v: float) -> int:
@@ -96,7 +99,7 @@ def _header_like(row: list[str]) -> bool:
 
 
 def _is_total_label(label: str) -> bool:
-    l = label.lower().strip()
+    l = _LEADER_DOTS_RE.sub(" ", label.lower()).strip()
     if len(l) > MAX_TOTAL_LABEL:
         return False
     return any(w in l for w in TOTAL_WORDS) or any(l.startswith(w) or w in l for w in NET_WORDS)
@@ -174,7 +177,7 @@ def analyse(cells: list[list[str]]) -> Layout:
         name = col_names[c].lower()
         if pct_values or "%" in name or "percent" in name:
             layout.percent_cols.append(c)
-        elif not _NON_ADDITIVE_COL_RE.search(name):
+        elif not _NON_ADDITIVE_COL_RE.search(_QUOTED_PRICES_RE.sub("", name)):
             layout.additive_cols.append(c)
         values = [abs(_num(v)) for v in filled]
         layout.unit[c] = 10.0 ** -max((_decimals(v) for v in values), default=0)
@@ -587,6 +590,28 @@ def _self_check() -> None:
 
     from app.core.structurer import parse_number
     assert parse_number("Total . . . . . . $115,734") == 115734
+
+    # Leader dots are not part of a label's length (FinTabNet AKAM 2006). Long text still is.
+    assert _is_total_label("Total purchase consideration" + " ." * 60)
+    assert _is_total_label("Total purchase consideration" + "." * 90)
+    assert not _is_total_label("Amounts in this note are described further in the discussion of "
+                               "the total cost of each plan by year")
+    akam = [["", "(In thousands)"], ["Common stock issued", "$121,536"], ["Fair value of stock options", "18,239"],
+            ["Transaction costs", "2,459"], ["Total purchase consideration" + " ." * 60, "$142,234"]]
+    v = validate({"cells": akam})
+    assert v["status"] == "ok" and len(v["checks"]) == 1, v
+    akam[4][1] = "$142,284"
+    assert validate({"cells": akam})["status"] == "error"
+
+    # "Quoted Prices" (fair value, level 1) holds amounts (FinTabNet HAL 2009). Other prices don't add up.
+    fair = [["", "Quoted Prices in Active Markets", "Observable Inputs", "Unobservable Inputs", "Total"],
+            ["Equity securities", "126", "-", "-", "126"], ["Bonds", "-", "78", "-", "78"],
+            ["Other assets", "35", "2", "71", "108"]]
+    v = validate({"cells": fair})
+    assert v["status"] == "ok" and len(v["checks"]) == 3, v
+    fair[1][4] = "726"
+    assert [i["location"] for i in validate({"cells": fair})["issues"]] == ["cell[1][4]"]
+    assert analyse([["", "Average price", "Shares"], ["May", "10", "20"], ["June", "4", "6"]]).additive_cols == [2]
 
     print("table_reasoner self-check passed:",
           "balance sheet, income statement, detail misread, subtotal misread, gross/net profit errors,",

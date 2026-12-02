@@ -1,31 +1,27 @@
-import type { Metadata } from "next";
-import { IBM_Plex_Sans, Newsreader } from "next/font/google";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
-const sans = IBM_Plex_Sans({
-  weight: ["400", "500", "600"],
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--font-sans",
-});
-
-const serif = Newsreader({
-  weight: ["400", "500", "600"],
-  style: ["normal", "italic"],
-  subsets: ["latin"],
-  display: "swap",
-  variable: "--font-serif",
-});
-
 export const metadata: Metadata = {
-  title: "TabuLens — Financial Table Trust Layer",
-  description:
-    "Reads a financial table from a document and verifies its arithmetic — catching errors extraction alone leaves behind.",
+  title: "TabuLens",
+  description: "Reads financial tables, checks the totals it can, and shows what still needs a person.",
 };
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+  ],
+};
+
+// Runs before the first paint, so a saved theme never flashes the wrong colours. The keys
+// must match THEME_KEY and STYLE_KEY in components.tsx. With nothing saved, the colours
+// are Mono, and light or dark follows the system.
+const setTheme = `try{var t=localStorage.getItem("tabulens-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;if(localStorage.getItem("tabulens-style")==="slate")document.documentElement.dataset.style="slate"}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${sans.variable} ${serif.variable}`}>
+    <html lang="en" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: setTheme }} /></head>
       <body>{children}</body>
     </html>
   );

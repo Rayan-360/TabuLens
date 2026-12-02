@@ -11,16 +11,11 @@ images are OCR'd. Runs fully on the local GPU; no API key.
 
 from __future__ import annotations
 
-import base64
-import io
 import threading
-
-from PIL import Image
 
 from app.core import document, structurer, tatr_extractor
 
 PROVIDER = "local (Table Transformer + TrOCR)"
-PREVIEW_WIDTH = 1100
 
 # One request on the GPU at a time: a second concurrent request would only
 # compete for the same 8 GB of memory (design review: cap GPU concurrency).
@@ -42,6 +37,9 @@ def _structure(raw: dict, page: document.Page, lines: list[list[dict]]) -> dict:
     out["_provider"] = PROVIDER
     out["source"] = raw["source"]
     out["bbox"] = raw["bbox"]
+    # As fractions of the page: previews are resized, so pixel positions would not fit them.
+    (x0, y0, x1, y1), (w, h) = raw["bbox"], page.image.size
+    out["bbox_norm"] = [round(max(0.0, min(1.0, v)), 4) for v in (x0 / w, y0 / h, x1 / w, y1 / h)]
     return out
 
 
@@ -49,15 +47,6 @@ def _is_real_table(raw: dict) -> bool:
     """Drop detections with no financial content (a paragraph or a logo seen as a table)."""
     numeric = sum(any(ch.isdigit() for ch in cell) for row in raw["cells"] for cell in row)
     return len(raw["cells"]) >= 2 and numeric >= 2
-
-
-def _preview(image: Image.Image) -> str:
-    """A page image as a small JPEG data URL, for showing the page next to its tables."""
-    if image.width > PREVIEW_WIDTH:
-        image = image.resize((PREVIEW_WIDTH, round(image.height * PREVIEW_WIDTH / image.width)))
-    buf = io.BytesIO()
-    image.save(buf, "JPEG", quality=80)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
 def extract_document(data: bytes, mime_type: str = "") -> dict:
@@ -69,15 +58,18 @@ def extract_document(data: bytes, mime_type: str = "") -> dict:
     pdf = document.is_pdf(data, mime_type)
     items, previews = [], {}
     with _GPU_LOCK:
-        for page in pages:
-            text_fn = page.text_in if page.has_text else None
-            found = [t for t in tatr_extractor.extract_tables(page.image, text_fn) if _is_real_table(t)]
-            for raw in found:
-                invoice = structurer.is_invoice_table(raw)
-                lines = tatr_extractor.extract_lines_below(page.image, raw["bbox"], text_fn=text_fn) if invoice else []
-                items.append({"page": page.number, "table": _structure(raw, page, lines)})
-            if found and pdf:
-                previews[page.number] = _preview(page.image)
+        try:
+            for page in pages:
+                text_fn = page.text_in if page.has_text else None
+                found = [t for t in tatr_extractor.extract_tables(page.image, text_fn) if _is_real_table(t)]
+                for raw in found:
+                    invoice = structurer.is_invoice_table(raw)
+                    lines = tatr_extractor.extract_lines_below(page.image, raw["bbox"], text_fn=text_fn) if invoice else []
+                    items.append({"page": page.number, "table": _structure(raw, page, lines)})
+                if found:
+                    previews[page.number] = document.preview(page.image)
+        finally:
+            tatr_extractor.release_memory()
     if not items:
         where = f"any of the {len(pages)} page(s) read" if pdf else "the image"
         raise ValueError(f"No table was found in {where}.")

@@ -17,6 +17,7 @@ Usage (from backend/):
     python scripts/eval_fintabnet.py --n 0                    # all 1,000 dev tables
     python scripts/eval_fintabnet.py --n 300 --gt-only        # reasoner only, no GPU
     python scripts/eval_fintabnet.py --split heldout --n 0 --final   # ONCE, for the paper
+    ... --resume                      # continue a run that stopped, with the same arguments
 
 Splits come from scripts/make_fintabnet_split.py: develop on dev only.
 Writes results/<name>/tables.jsonl and summary.json at the project root.
@@ -151,6 +152,30 @@ def compare(gt: list[list[str]], pred: list[list[str]]) -> dict:
     return out
 
 
+def amounts_by_check(gt: list[list[str]], pred: list[list[str]], gt_val: dict, pred_val: dict) -> dict:
+    """Does a check on TabuLens's own output say anything about each single amount?
+
+    -> {"passing" | "failed" | "none": [read correctly, total]}. Amounts are the numbers in
+    the correct table's number columns, below the headings (not digits inside labels).
+    "failed" means a check was reported there, even if another check there passes.
+    Call it only when the two grids have the same shape, so that cells can be compared.
+    """
+    passing = covered_cells(pred_val)
+    failed = {(i.get("row"), i.get("col")) for i in pred_val["issues"]}
+    out = {"passing": [0, 0], "failed": [0, 0], "none": [0, 0]}
+    layout = gt_val["layout"]
+    for r, kind in layout["row_kinds"].items():
+        r = int(r)
+        for c in layout["numeric_cols"] if kind != "section" else []:
+            true = _cell_num(gt[r][c]) if c < len(gt[r]) else None
+            if true is None:
+                continue
+            group = out["failed" if (r, c) in failed else "passing" if (r, c) in passing else "none"]
+            group[0] += true == _cell_num(pred[r][c])
+            group[1] += 1
+    return out
+
+
 # ---------------------------------------------------------------- planted errors
 
 def _mutate(text: str, rng: random.Random) -> str | None:
@@ -225,6 +250,8 @@ def main() -> None:
     ap.add_argument("--split", choices=["dev", "heldout"], default="dev",
                     help="dev: for development. heldout: final paper numbers, run once")
     ap.add_argument("--final", action="store_true", help="required to touch the held-out split")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue a run that stopped: keep its finished tables and do the rest")
     args = ap.parse_args()
 
     if args.split == "heldout" and not args.final:
@@ -234,10 +261,24 @@ def main() -> None:
     xmls = [args.data / "test" / f"{i}.xml" for i in ids]
     sample = xmls if args.n <= 0 else random.Random(args.seed).sample(xmls, min(args.n, len(xmls)))
     out_dir = PROJECT / "results" / (args.name or f"fintabnet_{args.split}_{len(sample)}_seed{args.seed}")
-    if args.split == "heldout" and out_dir.exists():
-        sys.exit(f"{out_dir} exists: the held-out evaluation has already been run.")
+    if (out_dir / "summary.json").exists() and (args.split == "heldout" or args.resume):
+        sys.exit(f"{out_dir} has already finished.")
+    if args.split == "heldout" and out_dir.exists() and not args.resume:
+        sys.exit(f"{out_dir} exists: the held-out evaluation has already been started. Use --resume to continue it.")
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed + 1)
+
+    # A run that stopped keeps the tables it finished. A half-written last line is dropped and redone.
+    done: list[dict] = []
+    results_file = out_dir / "tables.jsonl"
+    if args.resume and results_file.exists():
+        lines = results_file.read_text(encoding="utf-8").split("\n")
+        done = [json.loads(l) for l in lines[:-1]]
+        ids_done = [r["id"] for r in done]
+        if ids_done != [x.stem for x in sample[:len(done)]]:
+            sys.exit("The saved tables are not the start of this sample: were the arguments different?")
+        results_file.write_text("".join(l + "\n" for l in lines[:-1]), encoding="utf-8")
+        print(f"Continuing after {len(done)} finished tables.", flush=True)
 
     if not args.gt_only:
         from PIL import Image
@@ -245,11 +286,19 @@ def main() -> None:
         tatr_extractor._models()                                # load before timing
 
     records = []
-    with open(out_dir / "tables.jsonl", "w", encoding="utf-8") as f:
+    with open(results_file, "a" if done else "w", encoding="utf-8") as f:
         for i, xml in enumerate(sample, 1):
             tid = xml.stem
             gt = load_gt(xml, args.data / "words" / f"{tid}_words.json")
             gt_val = table_reasoner.validate({"cells": gt["cells"]})
+            if i <= len(done):
+                # Already finished. Its planted errors are made again only to keep the random
+                # sequence the same, so a resumed run plants exactly what an unbroken one would.
+                again = plant_errors(gt["cells"], gt_val, rng) if gt_val["status"] == "ok" and gt_val["checks"] else None
+                if again != done[i - 1].get("plants"):
+                    sys.exit(f"Table {tid} gives different planted errors from the saved run: the code has changed.")
+                records.append(done[i - 1])
+                continue
             numeric_cells = sum(_cell_num(t) is not None for row in gt["cells"][gt_val["layout"]["header_rows"]:]
                                 for t in row)
             rec = {
@@ -273,6 +322,8 @@ def main() -> None:
                 rec["pred_checks"] = len(pred_val["checks"])
                 rec["pred_status"] = pred_val["status"]
                 rec["pred_issues"] = [x["message"] for x in pred_val["issues"]]
+                if rec["shape_match"]:
+                    rec["amounts"] = amounts_by_check(gt["cells"], pred["cells"], gt_val, pred_val)
                 rec["pred_cells"] = pred["cells"]
             rec["gt_cells"] = gt["cells"]
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -334,6 +385,15 @@ def summarise(recs: list[dict], gt_only: bool) -> dict:
         "numbers_precision_pct": _pct(sum(r["numbers_found"] for r in recs), sum(r["pred_numbers"] for r in recs)),
         "tables_fully_correct_pct": _pct(sum(r["extraction_ok"] for r in recs), n),
         "median_seconds": statistics.median(r["seconds"] for r in recs),
+    }
+    # Trust in one number. Only tables read with the right number of rows and columns can be compared.
+    count = {k: [sum(r["amounts"][k][i] for r in same) for i in (0, 1)] for k in ("passing", "failed", "none")}
+    right, total = (sum(v[i] for v in count.values()) for i in (0, 1))
+    s["amounts_in_same_shape_tables"] = {
+        "tables": len(same), "amounts": total, "correct_pct": _pct(right, total),
+        "in_a_passing_check": count["passing"][1], "in_a_passing_check_correct_pct": _pct(*count["passing"]),
+        "at_a_failed_check": count["failed"][1], "at_a_failed_check_correct_pct": _pct(*count["failed"]),
+        "in_no_passing_check": count["none"][1], "in_no_passing_check_correct_pct": _pct(*count["none"]),
     }
     # Trust: only tables whose ground truth the reasoner can check and accepts.
     pool = [r for r in checkable if r["gt_status"] == "ok"]

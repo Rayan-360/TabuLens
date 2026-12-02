@@ -67,6 +67,12 @@ def _models():
     return det, struct, ocr_proc, ocr
 
 
+def release_memory() -> None:
+    """Give back GPU memory PyTorch keeps for reuse; the models stay loaded."""
+    if DEVICE == "cuda":
+        torch.cuda.empty_cache()
+
+
 class _MaxResize:
     """Resize so the longer side equals max_size (as in the TATR reference code)."""
 
@@ -235,12 +241,18 @@ def _ocr(crops: list[Image.Image]) -> list[tuple[str, float]]:
 _LOOKALIKE = str.maketrans("lLIi|Oo", "1111100")
 
 
+# A whole number in groups of three whose commas may have been read as dots: "15.120", "1,590.013".
+# A genuine three-decimal amount looks the same but is very rare in these tables (1 in about 9,600 on
+# the FinTabNet dev set). Percentages often have three decimals ("4.125%"), so they are left alone.
+_THOUSANDS_RE = re.compile(r"(?<!\d)(?<!\d[.,])[1-9]\d{0,2}(?:[.,]\d{3})+(?![.,]?\d)(?!\)?\s*%)")
+
+
 def clean_cell(text: str) -> str:
     """Fix classic OCR lookalike errors in numeric cells; leave text cells alone.
 
       'S 1,852' / 'S: 1,571' -> '$ 1,852'      ('$' read as 'S')
       'L573' / '(127L)'      -> '1573' / '(1271)'   (1 read as L/I/l, 0 as O)
-      '1.599' / '$115.734'   -> '1,599' / '$115,734'   (thousands comma read as a dot)
+      '... $15.120' / '1,590.013' -> '... $15,120' / '1,590,013'   (thousands comma read as a dot)
     """
     t = text.strip()
     digits = sum(ch.isdigit() for ch in t)
@@ -249,10 +261,7 @@ def clean_cell(text: str) -> str:
         return t                                                  # a text cell, e.g. "Level 1:"
     t = re.sub(r"^[Ss][:.;]?\s*(?=[(\d])", "$ ", t)
     t = re.sub(r"(?<=[\d,(])[lLIi|Oo]+|[lLIi|Oo]+(?=[\d,)])", lambda m: m.group().translate(_LOOKALIKE), t)
-    m = re.fullmatch(r"(\$?\s?\(?)([1-9]\d{0,2}(?:\.\d{3})+)(\)?%?)", t)
-    if m and "," not in t:
-        t = m.group(1) + m.group(2).replace(".", ",") + m.group(3)
-    return t
+    return _THOUSANDS_RE.sub(lambda m: m.group().replace(".", ","), t)
 
 
 def _split_lines(cell: Image.Image) -> list[Image.Image]:

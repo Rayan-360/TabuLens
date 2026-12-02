@@ -1,525 +1,370 @@
 "use client";
 
-import { useRef, useState } from "react";
-import type { Analytics, Anomaly, Correction, GenericTable, Item, Review, Table, Validation } from "@/lib/types";
+import { useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { findings, signOffText } from "@/lib/status";
+import type { DocSummary, TableSummary } from "@/lib/types";
 
-type S = React.SVGProps<SVGSVGElement>;
+/* ---------- moving between states ---------- */
 
-/* ---------- icons ---------- */
+interface ViewTransition { ready: Promise<void>; finished: Promise<void> }
 
-export function IconMark(p: S) {
+/** Change the page with a browser view transition, so things that stay (the menu marker, the
+    question box) move to their new place. Without support, or with reduced motion, it just changes. */
+export function transition(update: () => void): ViewTransition | null {
+  const doc = document as Document & { startViewTransition?: (cb: () => void) => ViewTransition };
+  if (!doc.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    update();
+    return null;
+  }
+  const t = doc.startViewTransition(() => flushSync(update));
+  t.ready.catch(() => {});                                     // skipped when another one starts
+  t.finished.catch(() => {});
+  return t;
+}
+
+/* ---------- icons: one set, 16px, 1.5px stroke ---------- */
+
+const PATHS = {
+  alert: "M8 2.2 14.5 13.5h-13L8 2.2ZM8 6.5v3M8 11.6v.1",
+  eye: "M1.5 8S4 3.8 8 3.8 14.5 8 14.5 8 12 12.2 8 12.2 1.5 8 1.5 8ZM8 9.8a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6Z",
+  spike: "M1.5 11.5h3.2L7.5 3l2.6 8.5h4.4",
+  pencil: "m10.8 2.7 2.5 2.5-7.6 7.6-3.2.7.7-3.2 7.6-7.6Z",
+  sum: "M12 3.5H4.2L8.4 8l-4.2 4.5H12",
+  lock: "M3.5 7.2h9v6.3h-9zM5.3 7V5a2.7 2.7 0 0 1 5.4 0v2",
+  close: "m4 4 8 8M12 4l-8 8",
+  plus: "M8 3.2v9.6M3.2 8h9.6",
+  minus: "M3.2 8h9.6",
+  next: "m6 3.5 4.5 4.5L6 12.5",
+  expand: "M9.5 2.5h4v4M13.2 2.8 9 7M6.5 13.5h-4v-4M2.8 13.2 7 9",
+  file: "M3.5 1.8h5.8l3.2 3.2v9.2h-9zM9 2v3.3h3.3",
+  list: "M2.5 4h11M2.5 8h11M2.5 12h7",
+  ask: "M2.2 3h11.6v7.8H7.6l-3.2 2.6v-2.6H2.2z",
+  system: "M2 3h12v7.8H2zM6 13.5h4M8 11v2.4",
+  light: "M8 10.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6ZM8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9",
+  replay: "M3 8a5 5 0 1 0 1.6-3.7M3 2.5v3h3",
+  mono: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 2v12M8 5h5M8 8h6M8 11h5",
+  dark: "M13.3 9.7A5.8 5.8 0 0 1 6.3 2.7a5.8 5.8 0 1 0 7 7Z",
+} as const;
+export type IconName = keyof typeof PATHS;
+
+/** Decorative unless it has a label. */
+export function Icon({ name, className = "", label }: { name: IconName; className?: string; label?: string }) {
   return (
-    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
-      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
-      <rect x="3.5" y="3.5" width="17" height="17" rx="2.5" />
-      <path d="M3.5 9h17M9 9v11.5" />
-      <circle cx="15.2" cy="14.2" r="2" /><path d="m16.8 15.8 1.9 1.9" />
+    <svg className={`icon ${className}`} viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
+      {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })}>
+      <path d={PATHS[name]} />
     </svg>
   );
 }
-function IconCheck(p: S) {
+
+/** The mark: figures added up, ruled off with the accountant's double line. */
+export function Mark() {
   return (
-    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
-function IconAlert(p: S) {
-  return (
-    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
-      <path d="M12 8.5v4.5M12 16.5h.01M10.6 4.3 2.5 18a1.8 1.8 0 0 0 1.5 2.7h16a1.8 1.8 0 0 0 1.5-2.7L13.4 4.3a1.6 1.6 0 0 0-2.8 0Z" />
-    </svg>
-  );
-}
-function IconUpload(p: S) {
-  return (
-    <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor"
-      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
-      <path d="M12 15V4m0 0L8 8m4-4 4 4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
-    </svg>
-  );
-}
-export function Spinner() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" style={{ animation: "sp .7s linear infinite" }}>
-      <style>{`@keyframes sp{to{transform:rotate(360deg)}}`}</style>
-      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeOpacity="0.18" strokeWidth="2.4" />
-      <path d="M20.5 12a8.5 8.5 0 0 0-8.5-8.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+    <svg className="mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+      <path d="M10 4h9M6 8.5h13" className="rows" />
+      <path d="M4 14h15" className="total" />
+      <path d="M4 18h15M4 21h15" className="rule" />
     </svg>
   );
 }
 
-/* ---------- confidence ---------- */
+/* ---------- theme ---------- */
 
-function confColor(score?: number): string {
-  if (score == null) return "var(--hair-strong)";
-  if (score >= 0.85) return "var(--ok)";
-  if (score >= 0.6) return "var(--warn)";
-  return "var(--bad)";
-}
-function Dot({ score }: { score?: number }) {
-  const pct = score == null ? "n/a" : `${Math.round(score * 100)}%`;
-  return <span className="dot" style={{ background: confColor(score) }} title={`confidence ${pct}`} aria-label={`confidence ${pct}`} />;
-}
-function Num({ value, score, flag, cls = "", edited }: {
-  value?: number | string; score?: number; flag?: boolean; cls?: string; edited?: boolean;
-}) {
-  return (
-    <span className={`num${flag ? " flag" : ""}${edited ? " edited" : ""}${cls ? " " + cls : ""}`}
-      title={edited ? "Corrected by the reviewer" : undefined}>
-      {typeof value === "number" ? value.toFixed(2) : value}
-      {score !== undefined && <Dot score={edited ? 1 : score} />}
-    </span>
-  );
+type Theme = "system" | "light" | "dark";
+export const THEME_KEY = "tabulens-theme";
+export const STYLE_KEY = "tabulens-style";
+
+/** The new colours open out from the control that was pressed. */
+function reveal(from: HTMLElement, update: () => void) {
+  const root = document.documentElement;
+  root.classList.add("retheming");
+  const t = transition(update);
+  if (!t) { root.classList.remove("retheming"); return; }
+  const box = from.getBoundingClientRect();
+  const x = box.left + box.width / 2, y = box.top + box.height / 2;
+  const r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+  t.ready.then(() => {
+    root.animate({ clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+      { duration: 480, easing: "cubic-bezier(.16, 1, .3, 1)", pseudoElement: "::view-transition-new(root)" });
+  }).catch(() => {});
+  t.finished.catch(() => {}).then(() => root.classList.remove("retheming"));
 }
 
-/** Wraps a value so a reviewer can click it and type a correction. */
-function Editable({ value, label, onCommit, children }: {
-  value: string; label: string; onCommit?: (v: string) => void; children: React.ReactNode;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value);
-  const done = useRef(false);
-  if (!onCommit) return <>{children}</>;
-  if (editing) {
-    const finish = (save: boolean) => {
-      if (done.current) return;
-      done.current = true;
-      setEditing(false);
-      if (save && draft.trim() && draft.trim() !== value.trim()) onCommit(draft.trim());
-    };
-    return (
-      <input className="cell-input" autoFocus value={draft} aria-label={`Correct ${label}`}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); }}
-        onBlur={() => finish(true)} />
-    );
+function remember(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch { /* storage is blocked: the choice lasts until the page is closed */ }
+}
+
+export function ThemeSwitch() {
+  const [theme, setTheme] = useState<Theme | null>(null);      // unknown until the browser is asked
+  const [mono, setMono] = useState(true);
+  useEffect(() => {
+    const now = document.documentElement.dataset.theme;
+    setTheme(now === "light" || now === "dark" ? now : "system");
+    setMono(document.documentElement.dataset.style !== "slate");
+  }, []);
+  function choose(from: HTMLElement, next: Theme) {
+    remember(THEME_KEY, next === "system" ? null : next);
+    reveal(from, () => {
+      setTheme(next);
+      if (next === "system") delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = next;
+    });
+  }
+  function toggleMono(from: HTMLElement) {
+    const next = !mono;
+    remember(STYLE_KEY, next ? null : "slate");
+    reveal(from, () => {
+      setMono(next);
+      if (next) delete document.documentElement.dataset.style;
+      else document.documentElement.dataset.style = "slate";
+    });
   }
   return (
-    <button type="button" className="cell-edit" title={`Click to correct ${label}`}
-      onClick={() => { done.current = false; setDraft(value); setEditing(true); }}>
-      {children}
-    </button>
-  );
-}
-
-/* ---------- status line ---------- */
-
-export function StatusLine({ validation, unchecked }: { validation: Validation; unchecked?: boolean }) {
-  if (unchecked) return <span className="status">Nothing to check</span>;
-  const ok = validation.status === "ok";
-  return (
-    <span className={`status ${ok ? "ok" : "bad"}`}>
-      {ok ? <IconCheck /> : <IconAlert />}
-      {ok ? "Checks passed" : `${validation.issues.length} issue${validation.issues.length > 1 ? "s" : ""} found`}
-    </span>
-  );
-}
-
-/* ---------- validation note ---------- */
-
-function checksSentence(validation: Validation): string {
-  const checks = validation.checks || [];
-  const passed = checks.filter((c) => c.ok).length;
-  const identity = checks.some((c) => c.rule.startsWith("Assets"));
-  return `${passed} of ${checks.length} checks passed: every total matches the rows it adds up` +
-    (identity ? ", and Assets = Liabilities + Equity." : ".");
-}
-
-export function ValidationSummary({ validation, generic }: { validation: Validation; generic?: boolean }) {
-  const ok = validation.status === "ok";
-  if (ok && generic && !validation.checks?.length) {
-    return (                                       // passing zero checks is not a pass
-      <div className="note" role="status" style={{ background: "var(--surface)" }}>
-        <div>
-          <div className="nt">No arithmetic to check</div>
-          <div style={{ color: "var(--ink-2)", fontSize: 14 }}>
-            No totals here could be checked, so these numbers have not been verified.
-          </div>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className={`note ${ok ? "ok" : "bad"}`} role="status">
-      <span className="ni">{ok ? <IconCheck /> : <IconAlert />}</span>
-      <div>
-        <div className="nt">{ok ? "All arithmetic reconciles" : "Arithmetic error detected"}</div>
-        {ok ? (
-          <div style={{ color: "var(--ink-2)", fontSize: 14 }}>
-            {generic ? checksSentence(validation) : "Line totals, subtotal and grand total are mutually consistent."}
-          </div>
-        ) : (
-          <>
-            <ul style={{ margin: "5px 0 0", paddingLeft: 17, color: "var(--ink)" }}>
-              {validation.issues.map((i, k) => (
-                <li key={k} style={{ marginBottom: 4 }}>
-                  {i.message}
-                  {i.suspect && <div style={{ color: "var(--ink-2)", fontSize: 13.5 }}>Likely cause: {i.suspect}.</div>}
-                </li>
-              ))}
-            </ul>
-            {generic && (
-              <div style={{ color: "var(--ink-2)", fontSize: 13.5, marginTop: 6 }}>{checksSentence(validation)}</div>
-            )}
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/* ---------- data panel: any financial table ---------- */
-
-type EditFn = (key: string, where: string, from: string, to: string) => void;
-
-function GenericResults({ table, validation, anomalies = [], onEdit, edited }: {
-  table: GenericTable; validation: Validation; anomalies?: Anomaly[]; onEdit?: EditFn; edited: Set<string>;
-}) {
-  const layout = validation.layout;
-  const headerRows = layout?.header_rows ?? 1;
-  const labelCol = layout?.label_col ?? 0;
-  const numeric = new Set(layout?.numeric_cols ?? []);
-  const kinds = layout?.row_kinds ?? {};
-  const bad = new Map((validation.issues || []).filter((i) => i.row != null)
-    .map((i) => [`${i.row}:${i.col}`, i]));
-  const odd = new Map(anomalies.filter((a) => a.col != null).map((a) => [`${a.row}:${a.col}`, a]));
-  const okChecks = new Map((validation.checks || []).filter((c) => c.ok)
-    .map((c) => [`${c.row}:${c.col}`, c.rule]));
-  const nCols = Math.max(0, ...table.cells.map((r) => r.length));
-  const cols = Array.from({ length: nCols }, (_, c) => c)
-    .filter((c) => c === labelCol || numeric.has(c));
-  const head = table.cells.slice(0, headerRows);
-  const body = table.cells.map((row, r) => ({ row, r })).slice(headerRows);
-  const conf = (r: number, c: number) => table.confidence?.[r]?.[c];
-
-  return (
-    <div className="data">
-      <div className="data-h">
-        <span className="v">Financial table</span>
-        <span className="n">{body.length} rows · {cols.length - 1} value column{cols.length - 1 === 1 ? "" : "s"}</span>
-      </div>
-      <div className="data-b">
-        <table className="inv gen">
-          <thead>
-            {head.map((row, h) => (
-              <tr key={h}>
-                {cols.map((c) => <th key={c} className={c === labelCol ? "" : "r"}>{row[c] || ""}</th>)}
-              </tr>
-            ))}
-          </thead>
-          <tbody>
-            {body.map(({ row, r }) => {
-              const kind = kinds[String(r)] ?? "detail";
-              const rowBad = cols.some((c) => bad.has(`${r}:${c}`));
-              return (
-                <tr key={r} className={`${kind === "section" ? "sec" : kind === "total" ? "tot" : ""}${rowBad ? " bad" : ""}`}>
-                  {cols.map((c) => {
-                    if (c === labelCol) return <td key={c} className="desc">{row[c]}</td>;
-                    const key = `${r}:${c}`;
-                    const issue = bad.get(key);
-                    const rule = okChecks.get(key);
-                    const unusual = odd.get(key);
-                    const text = row[c] || "";
-                    const isEdited = edited.has(key);
-                    const where = `${(row[labelCol] || `Row ${r + 1}`).trim()} · ${(head.map((h) => h[c]).join(" ").trim()) || `column ${c + 1}`}`;
-                    return (
-                      <td key={c} className="r" title={issue ? issue.message : unusual ? unusual.message : rule ? `Checked: ${rule}` : undefined}>
-                        {(text || (onEdit && kind !== "section")) && (
-                          <Editable value={text} label={where}
-                            onCommit={onEdit && ((v) => onEdit(key, where, text, v))}>
-                            <span className={`num${issue ? " flag" : unusual ? " odd" : ""}${isEdited ? " edited" : ""}`}>
-                              {rule && !issue && <span className="tick" aria-label="checked">✓</span>}
-                              {text || <span className="empty">—</span>}
-                              {text && <Dot score={isEdited ? 1 : conf(r, c)} />}
-                            </span>
-                          </Editable>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- data panel: header + table ---------- */
-
-export function ResultsTable({ table, validation, anomalies, onEdit, edited = new Set() }: {
-  table: Table; validation: Validation; anomalies?: Anomaly[]; onEdit?: EditFn; edited?: Set<string>;
-}) {
-  if (table.kind === "generic") return <GenericResults table={table} validation={validation} anomalies={anomalies} onEdit={onEdit} edited={edited} />;
-  const flagged = new Set((validation.issues || []).map((i) => i.location));
-  const items = table.line_items || [];
-  const fmt = (v?: number) => (v == null ? "" : String(v));
-  /** An invoice number a reviewer can correct. key: "line:i:field" or "total:field". */
-  const cell = (key: string, where: string, value: number | undefined, extra: { score?: number; flag?: boolean; cls?: string } = {}) => (
-    <Editable value={fmt(value)} label={where} onCommit={onEdit && ((v) => onEdit(key, where, fmt(value), v))}>
-      <Num value={value} {...extra} edited={edited.has(key)} />
-    </Editable>
-  );
-
-  return (
-    <div className="data">
-      <div className="data-h">
-        <span className="v">{table.vendor || "Invoice"}</span>
-        <span className="n tnum">{table.invoice_no}</span>
-      </div>
-      <div className="data-b">
-        <table className="inv">
-          <thead>
-            <tr>
-              <th>Description</th>
-              <th className="r">Qty</th>
-              <th className="r">Unit Price</th>
-              <th className="r">Line Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((r, i) => {
-              const bad = flagged.has(`line_items[${i}]`);
-              const c = r.confidence || {};
-              return (
-                <tr key={i} className={bad ? "bad" : undefined}>
-                  <td className="desc">{r.description}</td>
-                  <td className="r">{cell(`line:${i}:qty`, `Line ${i + 1} qty`, r.qty, { score: c.qty })}</td>
-                  <td className="r">{cell(`line:${i}:unit_price`, `Line ${i + 1} unit price`, r.unit_price, { score: c.unit_price })}</td>
-                  <td className="r">{cell(`line:${i}:line_total`, `Line ${i + 1} line total`, r.line_total, { score: c.line_total, flag: bad })}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-          <tfoot className="totals">
-            <tr>
-              <td className="r lbl" colSpan={3}>Subtotal</td>
-              <td className="r">{cell("total:subtotal", "Subtotal", table.subtotal, { flag: flagged.has("subtotal") })}</td>
-            </tr>
-            <tr>
-              <td className="r lbl" colSpan={3}>Tax</td>
-              <td className="r">{cell("total:tax", "Tax", table.tax ?? 0)}</td>
-            </tr>
-            <tr className="grand">
-              <td className="r lbl" colSpan={3}>Grand Total</td>
-              <td className="r">{cell("total:grand_total", "Grand total", table.grand_total, { flag: flagged.has("grand_total"), cls: "g" })}</td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- anomalies and insights ---------- */
-
-export function AnalyticsPanel({ analytics, reviewed }: { analytics?: Analytics; reviewed?: boolean }) {
-  if (!analytics || (!analytics.anomalies.length && !analytics.insights.length)) return null;
-  const { anomalies, insights } = analytics;
-  const provisional = !reviewed && insights.some((i) => i.provisional);
-  return (
-    <div className="review info">
-      {anomalies.length > 0 && (
-        <>
-          <div className="review-t odd-t">Worth a look ({anomalies.length})</div>
-          <ul className="review-l">{anomalies.map((a, i) => <li key={i}>{a.message}</li>)}</ul>
-          <p className="review-hint">Unusual, not necessarily wrong. Compare with the source document.</p>
-        </>
-      )}
-      {insights.length > 0 && (
-        <div className={anomalies.length ? "corr" : undefined}>
-          <div className="review-t">Insights</div>
-          {provisional && (
-            <p className="review-hint">Insights marked “provisional” rely on numbers that still need checking.</p>
-          )}
-          <ul className="review-l">
-            {insights.map((x, i) => (
-              <li key={i}>
-                {x.text}{!reviewed && x.provisional && <span className="prov">provisional</span>}
-                <div className="formula num">{x.formula}</div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ---------- human review ---------- */
-
-const REVIEW_TEXT: Record<string, { title: string; cls: string }> = {
-  verified: { title: "Verified automatically", cls: "ok" },
-  needs_review: { title: "Needs review", cls: "warn" },
-  unverified: { title: "Not verifiable", cls: "info" },
-  corrected: { title: "Verified after correction", cls: "warn" },
-  reviewed: { title: "Reviewed", cls: "ok" },
-};
-
-export function ReviewPanel({ review, unusual = 0, reviewed, corrections, checking, error, onMarkReviewed, onDownload }: {
-  review?: Review; unusual?: number; reviewed?: boolean; corrections: Correction[]; checking: boolean; error?: string | null;
-  onMarkReviewed: (v: boolean) => void; onDownload: (fmt: "json" | "csv") => void;
-}) {
-  if (!review) return null;
-  const n = corrections.length;
-  // Passing only because a person corrected it is not "automatic": they still sign off.
-  const state = reviewed ? "reviewed" : review.state === "verified" && n ? "corrected" : review.state;
-  const t = REVIEW_TEXT[state];
-  return (
-    <div className={`review ${t.cls}`} aria-live="polite">
-      <div className="review-h">
-        <span className="review-t">{t.title}</span>
-        {checking && <span className="review-busy"><Spinner /> Re-checking…</span>}
-        <span className="review-actions">
-          {state === "reviewed" ? (
-            <button className="btn quiet sm" onClick={() => onMarkReviewed(false)}>Undo</button>
-          ) : state !== "verified" ? (
-            <button className="btn sm" onClick={() => onMarkReviewed(true)} disabled={checking}>Mark as reviewed</button>
-          ) : null}
-        </span>
-      </div>
-      {state === "reviewed" ? (
-        <p className="review-p">
-          Signed off by the reviewer{n ? ` with ${n} correction${n > 1 ? "s" : ""}` : ""}
-          {review.state === "needs_review" ? ". Note: some checks still do not pass." : "."}
-        </p>
-      ) : state === "verified" ? (
-        <p className="review-p">
-          Every check passed and every number was read confidently.{" "}
-          {unusual ? `${unusual} unusual value${unusual > 1 ? "s are" : " is"} still worth a look.` : "No review needed."}
-        </p>
-      ) : state === "corrected" ? (
-        <p className="review-p">All checks pass with your correction{n > 1 ? "s" : ""}. Mark it as reviewed to sign off.</p>
-      ) : (
-        <>
-          <ul className="review-l">{review.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
-          <p className="review-hint">Click any number to correct it. The table is re-checked straight away.</p>
-        </>
-      )}
-      {error && <p className="review-err" role="alert">{error}</p>}
-      {n > 0 && (
-        <div className="corr">
-          <div className="corr-h">Corrections ({n})</div>
-          <ul>
-            {corrections.map((c) => (
-              <li key={c.key}><span className="corr-w">{c.where}</span>
-                <span className="num">{c.from || "—"}</span> → <b className="num">{c.to}</b></li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <div className="review-dl">
-        <span>Download {n ? "corrected " : ""}table:</span>
-        <button className="link" onClick={() => onDownload("csv")}>CSV</button>
-        <button className="link" onClick={() => onDownload("json")}>JSON</button>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- table picker (documents with several tables) ---------- */
-
-function itemName(it: Item, i: number): string {
-  if (it.table.kind !== "generic") return "Invoice";
-  const first = it.table.cells.flat().map((s) => s.toLowerCase()).join(" ");
-  if (first.includes("assets") && first.includes("liabil")) return "Balance sheet";
-  if (first.includes("revenue") || first.includes("profit") || first.includes("sales")) return "Profit & loss";
-  if (first.includes("cash")) return "Cash flow";
-  return `Table ${i + 1}`;
-}
-
-export function TablePicker({ items, selected, onSelect }: {
-  items: Item[]; selected: number; onSelect: (i: number) => void;
-}) {
-  if (items.length < 2) return null;
-  return (
-    <div className="picker" role="tablist" aria-label="Tables in this document">
-      {items.map((it, i) => {
-        const ok = it.validation.status === "ok";
-        const unchecked = ok && it.review?.state === "unverified";
-        return (
-          <button key={i} role="tab" aria-selected={i === selected}
-            className={`pick${i === selected ? " on" : ""}`} onClick={() => onSelect(i)}>
-            <span className={`pick-s ${unchecked ? "" : ok ? "ok" : "bad"}`}>{unchecked ? "?" : ok ? <IconCheck width={13} height={13} /> : <IconAlert width={13} height={13} />}</span>
-            <span><b>{itemName(it, i)}</b><span className="pick-p">Page {it.page}</span></span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/* ---------- confidence legend ---------- */
-
-export function ConfidenceLegend() {
-  return (
-    <div className="legend">
-      <span style={{ color: "var(--ink-3)" }}>Field confidence</span>
-      <span><i style={{ background: "var(--ok)" }} />high</span>
-      <span><i style={{ background: "var(--warn)" }} />medium</span>
-      <span><i style={{ background: "var(--bad)" }} />low</span>
-    </div>
-  );
-}
-
-/* ---------- upload ---------- */
-
-export function UploadDropzone({ onFile, busy }: { onFile: (f: File) => void; busy: boolean }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [over, setOver] = useState(false);
-  const pick = (f?: File | null) => { if (f) onFile(f); };
-  return (
-    <div
-      className={`drop${over ? " over" : ""}${busy ? " busy" : ""}`}
-      onClick={() => !busy && inputRef.current?.click()}
-      onDragOver={(e) => { e.preventDefault(); if (!busy) setOver(true); }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => { e.preventDefault(); setOver(false); if (!busy) pick(e.dataTransfer.files?.[0]); }}
-    >
-      <div className="ic">{busy ? <Spinner /> : <IconUpload />}</div>
-      <div className="t">{busy ? "Reading the document…" : "Drop a document, or click to choose a file"}</div>
-      <div className="s">PDF, PNG or JPG · invoices, balance sheets, P&amp;L · every table is read, then its arithmetic is checked</div>
-      <input ref={inputRef} type="file" accept="image/*,application/pdf,.pdf" hidden onChange={(e) => pick(e.target.files?.[0])} />
-    </div>
-  );
-}
-
-/* ---------- sample picker ---------- */
-
-const SAMPLES = [
-  { file: "clean.png", name: "Office supplies", kind: "4 line items" },
-  { file: "techparts.png", name: "Electronics", kind: "4 line items" },
-  { file: "error.png", name: "Furnishings", kind: "4 line items" },
-  { file: "balance_sheet_clean.png", name: "Balance sheet", kind: "2 years" },
-  { file: "balance_sheet_error.png", name: "Balance sheet B", kind: "2 years" },
-  { file: "income_statement_error.png", name: "Profit & loss", kind: "2 years" },
-  { file: "highlights_extra_digit.png", name: "Highlights", kind: "No totals" },
-  { file: "annual_report_extract.pdf", thumb: "income_statement_error.png", name: "Annual report", kind: "PDF · 3 pages" },
-  { file: "scanned_balance_sheet.pdf", thumb: "balance_sheet_clean.png", name: "Scanned report", kind: "PDF · scanned" },
-];
-
-export function SamplePicker({ onPick, busy }: { onPick: (f: File) => void; busy: boolean }) {
-  async function choose(file: string) {
-    if (busy) return;
-    const blob = await fetch(`/samples/${file}`).then((r) => r.blob());
-    onPick(new File([blob], file, { type: file.endsWith(".pdf") ? "application/pdf" : "image/png" }));
-  }
-  return (
-    <div className="samples">
-      <div className="samples-h">or start with a sample</div>
-      <div className="sample-row">
-        {SAMPLES.map((s) => (
-          <button key={s.file} className="sample" onClick={() => choose(s.file)} disabled={busy}>
-            <span className="thumb" style={{ backgroundImage: `url(/samples/${s.thumb ?? s.file})` }} />
-            <span className="cap"><b>{s.name}</b><span>{s.kind}</span></span>
+    <div className="looks">
+      <button type="button" className="mono-btn" aria-pressed={mono} title="Mono: black and white colours"
+        onClick={(e) => toggleMono(e.currentTarget)}><Icon name="mono" />Mono</button>
+      <div className="themes" role="group" aria-label="Light or dark">
+        {(["system", "light", "dark"] as const).map((t) => (
+          <button key={t} type="button" aria-pressed={theme === t} aria-label={`${t[0].toUpperCase()}${t.slice(1)} theme`}
+            title={`${t[0].toUpperCase()}${t.slice(1)} theme`} onClick={(e) => choose(e.currentTarget, t)}>
+            <Icon name={t} />
           </button>
         ))}
       </div>
     </div>
+  );
+}
+
+/* ---------- confirmation ---------- */
+
+/** A real modal dialog: focus stays inside, Escape cancels, and Cancel has focus first. */
+export function ConfirmDialog({ title, action, danger, busy, onConfirm, onCancel, children }: {
+  title: string; action: string; danger?: boolean; busy?: boolean;
+  onConfirm: () => void; onCancel: () => void; children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => {
+    const back = document.activeElement as HTMLElement | null;
+    const el = ref.current;
+    if (el && !el.open) el.showModal();
+    return () => { el?.close(); back?.focus?.(); };
+  }, []);
+  return (
+    <dialog ref={ref} aria-labelledby={id} onCancel={(e) => { e.preventDefault(); if (!busy) onCancel(); }}>
+      <h2 id={id}>{title}</h2>
+      {children}
+      <div className="actions">
+        <button type="button" className="btn quiet" autoFocus disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="button" className={`btn${danger ? " danger" : ""}`} disabled={busy} onClick={onConfirm}>{action}</button>
+      </div>
+    </dialog>
+  );
+}
+
+/* ---------- loading ---------- */
+
+export function Skeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <div className="skeleton" role="status" aria-label="Loading">
+      {Array.from({ length: rows }, (_, i) => <i key={i} style={{ width: `${88 - (i % 3) * 16}%` }} />)}
+    </div>
+  );
+}
+
+/* ---------- add a document ---------- */
+
+export function Upload({ onFile, reading }: { onFile: (f: File) => void; reading: string | null }) {
+  const [over, setOver] = useState(false);
+  if (reading) {
+    return (
+      <div className="drop reading" role="status">
+        <span className="scan" aria-hidden="true"><i /><i /><i /><i /><i /><b /></span>
+        <strong>Reading {reading}</strong>
+        <p>Scanned pages take longer. Wait until this finishes before asking a question.</p>
+      </div>
+    );
+  }
+  return (
+    <label className={`drop${over ? " over" : ""}`}
+      onPointerMove={(e) => {                                   // ruled paper shows up around the pointer
+        const box = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty("--x", `${e.clientX - box.left}px`);
+        e.currentTarget.style.setProperty("--y", `${e.clientY - box.top}px`);
+      }}
+      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files?.[0]; if (f) onFile(f); }}>
+      <input type="file" className="sr" accept="image/png,image/jpeg,application/pdf,.pdf,.png,.jpg,.jpeg"
+        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onFile(f); }} />
+      <Icon name="file" />
+      <strong>Choose a file or drop it here</strong>
+      <span>PDF, PNG or JPG, up to 25 MB. The first 20 pages are read.</span>
+    </label>
+  );
+}
+
+const SAMPLES = [
+  { file: "annual_report_extract.pdf", thumb: "balance_sheet_error.png", name: "Annual report", about: "PDF with two tables. Each has a wrong number." },
+  { file: "error.png", name: "Furnishings invoice", about: "One line doesn’t add up." },
+  { file: "highlights_extra_digit.png", name: "Financial highlights", about: "No totals to check, and one unusual value." },
+  { file: "balance_sheet_clean.png", name: "Balance sheet", about: "Image. Its totals add up." },
+  { file: "balance_sheet_error.png", name: "Balance sheet with an error", about: "Image. One total doesn’t add up." },
+  { file: "income_statement_error.png", name: "Profit & loss", about: "Image. Net profit is wrong." },
+  { file: "scanned_balance_sheet.pdf", thumb: "balance_sheet_clean.png", name: "Scanned balance sheet", about: "Scanned PDF, read from the picture." },
+  { file: "clean.png", name: "Office supplies invoice", about: "Its totals add up." },
+  { file: "techparts.png", name: "Electronics invoice", about: "Its totals add up." },
+];
+
+type SampleProps = { onFile: (f: File) => void; disabled: boolean; onError: (message: string) => void };
+
+async function openSample(file: string, { onFile, onError }: SampleProps) {
+  try {
+    const res = await fetch(`/samples/${file}`);
+    if (!res.ok) throw new Error();
+    onFile(new File([await res.blob()], file, { type: file.endsWith(".pdf") ? "application/pdf" : "image/png" }));
+  } catch {
+    onError("That sample couldn’t be opened. Reload the page and try again.");
+  }
+}
+
+/** One real check, drawn step by step. The figures are from page 2 of the annual report sample. */
+export function ProofDemo(props: SampleProps) {
+  const [run, setRun] = useState(0);
+  return (
+    <section className="demo" aria-label="Example of a check">
+      <header>
+        <h2>Annual report sample <span>page 2</span></h2>
+        <button type="button" className="icon-btn" aria-label="Replay the example" onClick={() => setRun(run + 1)}><Icon name="replay" /></button>
+      </header>
+      <div key={run} className="demo-body">
+        <ul>
+          <li><span>Cash and equivalents</span><b className="num">1,250</b></li>
+          <li><span>Trade receivables</span><b className="num">2,340</b></li>
+          <li><span>Inventories</span><b className="num">1,680</b></li>
+        </ul>
+        <p className="demo-sum"><span>These rows add up to</span><b className="num">5,270</b></p>
+        <p className="demo-total"><span>The report says</span><b className="num">5,450</b></p>
+        <p className="demo-diff fail"><span><Icon name="alert" /> Check fails. Difference</span><b className="num">180</b></p>
+      </div>
+      <footer>
+        <p>One or more of these numbers may be wrong. Compare them with the source.</p>
+        <button type="button" className="text-btn" disabled={props.disabled}
+          onClick={() => openSample("annual_report_extract.pdf", props)}>Open this sample</button>
+      </footer>
+    </section>
+  );
+}
+
+export function Samples(props: SampleProps) {
+  const row = (s: (typeof SAMPLES)[number]) => (
+    <li key={s.file}>
+      <button type="button" disabled={props.disabled} onClick={() => openSample(s.file, props)}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={`/samples/${s.thumb ?? s.file}`} alt="" width={44} height={52} loading="lazy" />
+        <span><strong>{s.name}</strong><span>{s.about}</span></span>
+        <Icon name="next" />
+      </button>
+    </li>
+  );
+  return (
+    <section className="samples" aria-labelledby="samples-h">
+      <h2 id="samples-h">Try a sample</h2>
+      <ul className="cards">{SAMPLES.slice(0, 3).map(row)}</ul>
+      <details className="more">
+        <summary>More samples <span>{SAMPLES.length - 3}</span></summary>
+        <ul>{SAMPLES.slice(3).map(row)}</ul>
+      </details>
+    </section>
+  );
+}
+
+/* ---------- saved documents ---------- */
+
+export const FILTERS = [
+  { id: "open", name: "Not signed off", match: (t: TableSummary) => !t.reviewed, none: "Every table is signed off." },
+  { id: "all", name: "All", match: () => true, none: "No documents yet." },
+  { id: "signed", name: "Signed off", match: (t: TableSummary) => t.reviewed, none: "No tables are signed off yet." },
+  { id: "signed-failed", name: "Signed off with failures", match: (t: TableSummary) => t.reviewed && t.failed > 0,
+    none: "No signed-off tables have failed checks." },
+] as const;
+export type FilterId = (typeof FILTERS)[number]["id"];
+
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export function TableLink({ doc, t, name }: { doc: DocSummary; t: TableSummary; name?: string }) {
+  return (
+    <a className="table-link" href={`#/doc/${doc.id}/${t.index}`}>
+      <span className="what">{name ?? `Table ${t.index + 1}`} <span>page {t.page}</span></span>
+      <span className="found">
+        {findings(t).map((f) => (
+          <span key={f.text} className={f.tone}>{f.tone !== "plain" && <Icon name={f.tone === "fail" ? "alert" : "eye"} />}{f.text}</span>
+        ))}
+      </span>
+      <span className={`signed${t.reviewed && t.failed ? " fail" : ""}`}>{t.reviewed && <Icon name="lock" />}{signOffText(t)}</span>
+      <Icon name="next" />
+    </a>
+  );
+}
+
+/** Most urgent first: failed checks, then anything else needing a person. */
+const urgency = (tables: TableSummary[]) => Math.max(0, ...tables.map((t) => (t.failed ? 2 : t.waiting ? 1 : 0)));
+
+export function Documents({ docs, filter, onDelete }: {
+  docs: DocSummary[]; filter: FilterId; onDelete: (id: string) => Promise<void>;
+}) {
+  const [doomed, setDoomed] = useState<DocSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const active = FILTERS.find((f) => f.id === filter)!;
+  const every = docs.flatMap((d) => d.summaries);
+  const groups = docs.map((d) => ({ d, tables: d.summaries.filter(active.match) })).filter((g) => g.tables.length);
+  if (filter === "open") groups.sort((a, b) => urgency(b.tables) - urgency(a.tables));      // stable: newest first within a level
+
+  return (
+    <>
+      <nav className="tabs" aria-label="Filter tables">
+        {FILTERS.map((f) => (
+          <a key={f.id} href={`#/documents/${f.id}`} aria-current={f.id === filter ? "page" : undefined}>
+            {f.name} <span>{every.filter(f.match).length}</span>
+          </a>
+        ))}
+      </nav>
+      {!groups.length ? (
+        <div className="empty">
+          <p>{docs.length ? active.none : "No documents yet."}</p>
+          {!docs.length && <a className="btn" href="#/">Add a document</a>}
+        </div>
+      ) : (
+        <ul className="docs">
+          {groups.map(({ d, tables }) => (
+            <li key={d.id}>
+              <header>
+                <div>
+                  <h2><a href={`#/doc/${d.id}`}>{d.name}</a></h2>
+                  <p>{when(d.created_at)} · {d.pages_total} page{d.pages_total === 1 ? "" : "s"}</p>
+                </div>
+                <button type="button" className="text-btn quiet" aria-label={`Delete ${d.name}`} onClick={() => setDoomed(d)}>Delete</button>
+              </header>
+              {tables.map((t) => <TableLink key={t.index} doc={d} t={t} />)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {doomed && (
+        <ConfirmDialog title={`Delete ${doomed.name}?`} danger busy={deleting} action={deleting ? "Deleting…" : "Delete permanently"}
+          onCancel={() => setDoomed(null)}
+          onConfirm={async () => {
+            setDeleting(true);
+            try { await onDelete(doomed.id); } finally { setDeleting(false); setDoomed(null); }
+          }}>
+          <p>This permanently deletes the saved file, its {doomed.tables === 1 ? "table" : `${doomed.tables} tables`}, and every correction and sign-off. You can’t undo this.</p>
+        </ConfirmDialog>
+      )}
+    </>
   );
 }

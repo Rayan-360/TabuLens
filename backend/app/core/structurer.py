@@ -47,6 +47,9 @@ def parse_number(text: str) -> float | None:
     if not m:
         return None
     value = abs(float(m.group().replace(",", "")))
+    # Stray marks before the bracket: "_ (0.42)". A footnote ("250 (1)", "Note (3)") is not a minus sign.
+    if re.fullmatch(r"[\W_]*\([$₹€£]?", t[:m.start()]) and re.fullmatch(r"\)[\W_]*", t[m.end():]):
+        negative = True
     return -value if negative else value
 
 
@@ -212,6 +215,8 @@ def _self_check() -> None:
     assert (inv["subtotal"], inv["tax"], inv["grand_total"]) == (1120.0, 84.0, 1204.0)
     assert parse_number("(12.50)") == -12.5 and parse_number("$ 54.00") == 54.0
     assert parse_number("$ (299)") == -299 and parse_number("$(1,205)") == -1205
+    assert parse_number("_ (0.42)") == -0.42 and parse_number("*** _ ($1,205)") == -1205
+    assert parse_number("250 (1)") == 250 and parse_number("(1) 250") == 1 and parse_number("Note (3)") == 3
     assert parse_number("-45") == -45 and parse_number("(3.2)%") == -3.2
     assert parse_number(". . . . . (1,176)") == -1176 and parse_number(". . . $ (7.3)") == -7.3
     assert parse_number(". 227,183") == 227183 and parse_number(". (1,176)") == -1176

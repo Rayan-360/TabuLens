@@ -22,6 +22,7 @@ export interface InvoiceTable {
   subtotal?: number;
   tax?: number;
   grand_total?: number;
+  totals_confidence?: Record<string, number>;
   _provider?: string;
 }
 
@@ -51,6 +52,8 @@ export interface Check {
   col: number;
   rule: string;
   ok: boolean;
+  /** Rows added to reach the total, in the same column. Recorded only for passing total checks. */
+  inputs?: number[];
 }
 
 export interface Validation {
@@ -61,7 +64,7 @@ export interface Validation {
     header_rows: number;
     label_col: number;
     numeric_cols: number[];
-    row_kinds: Record<string, "section" | "detail" | "total">;
+    row_kinds: Record<string, "section" | "detail" | "total" | "ratio">;
   };
 }
 
@@ -103,24 +106,89 @@ export interface Correction {
   to: string;       // value after correction
 }
 
-/** One table found in the document. */
+/** One saved table. `version` goes up on every change; the server refuses changes to an old one. */
 export interface Item {
+  id: string;
+  version: number;
   page: number;
-  table: Table & { source?: "pdf-text" | "ocr" };
+  table: Table & {
+    source?: "pdf-text" | "ocr";
+    /** The table's place on its page: pixels of the full-size page, and fractions of the page. */
+    bbox?: number[];
+    bbox_norm?: number[];
+  };
   validation: Validation;
-  review?: Review;
-  analytics?: Analytics;
-  /** Client-side review state. */
-  corrections?: Correction[];
-  reviewed?: boolean;
+  review: Review;
+  analytics: Analytics;
+  corrections: Correction[];
+  reviewed: boolean;
+  reviewed_at: string | null;
 }
 
-export interface ExtractResult {
-  items: Item[];
+/** A saved document. */
+export interface Doc {
+  id: string;
+  name: string;
+  created_at: string;
   pages_total: number;
   pages_read: number;
-  /** Rendered PDF pages (data URLs) keyed by page number; empty for image uploads. */
+  /** Rendered pages (data URLs) keyed by page number. */
   page_images: Record<string, string>;
-  table: Table;
-  validation: Validation;
+  items: Item[];
+}
+
+/** A table still waiting for a person. `index` is its position in the document. */
+export interface Waiting {
+  index: number;
+  page: number;
+  state: Review["state"];
+  reasons: string[];
+  unusual: number;
+  corrections: number;
+}
+
+/** One table in a list. lib/status.ts puts it into words. */
+export interface TableSummary {
+  index: number;
+  page: number;
+  reviewed: boolean;
+  checks_run: boolean;
+  failed: number;
+  low_confidence: number;
+  unusual: number;
+  corrections: number;
+  waiting: boolean;
+}
+
+export interface DocSummary {
+  id: string;
+  name: string;
+  created_at: string;
+  pages_total: number;
+  tables: number;
+  waiting: Waiting[];
+  summaries: TableSummary[];
+}
+
+/** One saved number, copied from its table, with its source and how far to trust it. */
+export interface Fact {
+  label: string;
+  section: string;
+  column: string;
+  value: string;
+  status: "reviewed" | "checked" | "needs_review" | "unchecked";
+  key: string;
+  document_id: string;
+  document: string;
+  table_id: string;
+  table_index: number;
+  page: number;
+}
+
+/** "possible": shown, but the second check did not confirm it is what was asked. */
+export interface AskResult {
+  state: "answered" | "possible" | "not_found" | "model_unavailable";
+  message: string;
+  answers: Fact[];
+  related: Fact[];
 }
