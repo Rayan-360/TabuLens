@@ -9,7 +9,7 @@
     "test": "node --test lib/status.test.mjs"
   },
   "dependencies": {
-    "next": "14.2.15",
+    "next": "16.5.3",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },

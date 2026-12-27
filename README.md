@@ -42,7 +42,7 @@ count can be too low but never too high. It can't show rows that were never read
 
 ## Run it
 
-You need Python 3.11+, Node.js and, ideally, an NVIDIA GPU. The first run downloads
+You need Python 3.11+, Node.js 20.9+ (22.18+ for the tests) and, ideally, an NVIDIA GPU. The first run downloads
 about 1.6 GB of pretrained models.
 
 **Backend**
@@ -62,8 +62,7 @@ npm install
 npm run dev              # http://localhost:3000
 ```
 
-The website only opens on this computer. Its Next.js version (14.2.15) has known security
-problems, so do not make it reachable from a network before upgrading.
+The website only opens on this computer.
 
 **Questions (optional).** Install [Ollama](https://ollama.com/download), then run
 `ollama pull granite4:3b` (2.1 GB). To be sure nothing can use Ollama's cloud, put
