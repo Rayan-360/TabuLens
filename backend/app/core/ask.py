@@ -267,6 +267,11 @@ def _same_thing(a: str, b: str) -> bool:
     return a == b or any(rx.match(a) and rx.match(b) for rx in _KEY_ROWS.values())
 
 
+def _rate_of(question: str, item: str) -> bool:
+    """"tax rate", when item_of() left only "tax": that is another number than the tax."""
+    return bool(item) and bool(re.search(rf"\b{re.escape(item)}\s+(rate|percent(age)?)\b(?!\s+(change|growth|increase|decrease))", question, re.I))
+
+
 def _named(question: str, item: str, label: str) -> bool:
     """Is this row named exactly? Compared word by word, so commas and brackets don't matter.
 
@@ -278,7 +283,7 @@ def _named(question: str, item: str, label: str) -> bool:
         return False
     asked = search._words(item)
     if words == asked:
-        return True
+        return not _rate_of(question, item)
     if len(words) >= 2 and sorted(words) == sorted(w for w in asked if w not in search._STOP):
         return True                                # "current assets in total"
     return (search._words(planner.item_of(_label(label))) == search._words(item)
@@ -486,17 +491,26 @@ def _answer(question: str, load: Callable[[], list[dict]],
     if not reports:
         return {**empty, **(other or {"state": "not_found", "message": OFF_TOPIC})}
     found = _from_reports(question, lambda: [t for t in load() if t["item"]["id"] not in ids], choose, confirm, sort, empty)
-    return {**empty, **other} if other and other["answers"] and found["state"] != "answered" else found
+    if not (other and other["answers"]):
+        return found
+    if found["state"] != "answered":
+        return {**empty, **other}
+    if {f["document_id"] for f in other["answers"]} != {f["document_id"] for f in found["answers"]}:
+        return {**empty, "state": "not_found", "message": "More than one document has an answer to that. Choose one under Search, then ask again."}
+    return found
 
 
 def _from_lists(question: str, tables: list[dict], group, several: bool, alone: bool) -> tuple[dict | None, dict | None]:
     """-> (an answer clearly about a list, else None; what to say when no report answers either)"""
-    other = None
+    other, invoices = None, []
     for v in records.views(tables):
         a, doc = records.read(question, v), v.rows[0].source["document"]
         note = f"From {doc}" if several else ""
         if not a.unknown and (a.anchored or a.words or a.col is not None or a.op != "value"):
             r = records.answer(a, v)
+            if r and v.invoice:                    # wait: another invoice may have an answer too
+                invoices.append((a, {"state": "answered", "message": note, **r}))
+                continue
             if r and (a.anchored or alone):
                 return {"state": "answered", "message": note, **r}, None
             if r:
@@ -523,6 +537,12 @@ def _from_lists(question: str, tables: list[dict], group, several: bool, alone: 
         if a.claimed and len(records.views(tables)) == 1:
             return miss, None
         other = other or miss
+    if len(invoices) == 1:
+        a, found = invoices[0]
+        return (found, None) if a.anchored or alone else (None, found)
+    if invoices:
+        other = {"state": "not_found", "answers": [], "message": f"{len(invoices)} invoices have an answer to that. Choose one under Search, then ask again."}
+        return (other, None) if alone else (None, other)
     return None, other
 
 
@@ -536,7 +556,7 @@ def _from_reports(question: str, load, choose, confirm, sort, empty: dict) -> di
     item, p, down = planner.item_in(question), planner.plan(question), None
     if p and p.op == "documents":                  # "which company had the highest revenue": needs all of them
         return {**empty, **_precise(question, load, choose, confirm)}
-    wanted = None if p and p.op == "ratio" else brief.meaning(item)
+    wanted = None if p and p.op == "ratio" or _rate_of(question, item) else brief.meaning(item)
     if wanted:
         made = _brief(question, load, wanted=wanted)
         if made:
@@ -800,6 +820,8 @@ def _self_check() -> None:
 
     assert _named("What was the average effective tax rate?", "effective tax", "Effective tax rate")
     assert _named("other income net change", "other income net", "Other income, net")
+    assert not _named("What is the tax rate?", "tax", "Tax") and _named("What is the tax rate?", "tax", "Tax rate")
+    assert _named("How much did the tax rate change?", "tax", "Tax rate") and _named("What was the revenue growth rate?", "revenue", "Revenue")
     assert not _named("How much did tax change?", "tax", "Tax rate") and not _named("profit", "profit", "Net profit")
 
     # Calculations: the model picks a row by name, the code does the sum.
@@ -843,6 +865,20 @@ def _self_check() -> None:
     assert a["calculation"]["formula"].endswith("/ 10,900") and len(a["answers"]) == 2, a
     assert ask_("Which year had the highest revenue?", "Revenue")["calculation"]["value"] == "2025"
     assert ask_("What was average revenue?", "Revenue")["calculation"]["value"] == "11,650"
+    # Two invoices: a question about an item finds its invoice, a question about "the total" asks which one.
+    bills = [_table(f"{n}.png", {"kind": "invoice", "line_items": [{"description": n, "qty": 2, "unit_price": p, "line_total": 2 * p}], "grand_total": 2 * p})
+             for n, p in (("STAPLER", 5.0), ("LAMP", 9.0))]
+    a = answer("How many lamps were bought?", lambda: bills, down, yes)
+    assert a["state"] == "answered" and [x["document"] for x in a["answers"]] == ["LAMP.png"], a
+    a = answer("What is the grand total?", lambda: bills, down, yes)
+    assert not a["answers"] and "2 invoices" in a["message"], a
+    slip = _table("slip.pdf", {"kind": "generic", "cells": [["", "Amount"], ["Freight", "70"], ["Discount", "0"], ["Insurance", "12"]]})
+    cut = _table("cut.png", {"kind": "invoice", "line_items": [{"description": "DESK", "qty": 2, "unit_price": 50.0, "line_total": 100.0}],
+                             "extras": [{"label": "DISCOUNT", "amount": 5.0}], "tax": 9.0, "grand_total": 104.0})
+    a = answer("What discount did I get?", lambda: [slip, cut], pick(("Discount", "Amount")), yes)
+    assert not a["answers"] and "More than one document" in a["message"], a
+    a = answer("What is the tax rate?", lambda: [cut], down, yes)            # not the tax itself
+    assert not a["answers"], a
     # "Since 2023" runs up to the latest year, for a row's own name and for an everyday word.
     long = [_table("r.pdf", {"kind": "generic", "cells": [["", "2025", "2024", "2023", "2022"], ["Net sales", "1,400", "1,300", "1,200", "1,000"],
                                                           ["Net income", "90", "80", "70", "60"]]})]

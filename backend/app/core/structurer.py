@@ -239,7 +239,7 @@ def structure_totals(lines: list[list[dict]]) -> dict:
             at_total, charged = len(extras), False
     if "grand_total" in values:                       # what stands under the last total is not part of it
         extras = extras[:at_total]
-    return {"values": values, "confidence": confs, "boxes": boxes, "extras": extras}
+    return {"values": values, "confidence": confs, "boxes": boxes, "extras": extras, "tax_label": first_tax}
 
 
 # ---------------------------------------------------------------- public API
@@ -274,7 +274,7 @@ def structure_invoice(table: dict, totals_lines: list[list[dict]]) -> dict:
     items, total_rows, totals_lines = _once(*structure_line_items(table), totals_lines)
     totals = structure_totals(total_rows + totals_lines)                    # totals inside the table count too
 
-    out = {"line_items": items, **totals["values"], "extras": totals["extras"], "totals_confidence": totals["confidence"]}
+    out = {"line_items": items, **totals["values"], "tax_label": totals["tax_label"], "extras": totals["extras"], "totals_confidence": totals["confidence"]}
     # Where each number stands, under the same keys that corrections use.
     places = {f"line:{i}:{f}": b for i, item in enumerate(items) for f, b in item.pop("boxes").items()}
     places.update((f"total:{f}", b) for f, b in totals["boxes"].items() if b)

@@ -31,6 +31,19 @@ BANK = Guide(
 
 GUIDES = [BANK]
 
+# The lines under an invoice's items, in the words people use for them. First match wins.
+INVOICE_LINES = [
+    ("grand_total", r"\b(with|including|incl|after|plus|and)\b.*\b(tax(es)?|vat|gst)\b"),
+    ("subtotal", r"\bsub ?total\b|\b(total|amount|price|cost|bill)\b.*\b(before|without|excluding|excl|ex|minus)\b.*\b(tax(es)?|vat|gst)\b|\bnet (total|amount)\b"),
+    ("tax", r"\b((sales|total) )?(tax(es)?|vat|gst)\b|\b[cis]gst\b"),
+    ("grand_total", r"\b((grand|final|whole|full|invoice|bill|overall) )?(total|bill)( (amount|due|cost|price|payable|to pay))*\b"
+                    r"|\b(amount|balance) (is )?(due|payable|owed|owing|to pay)\b|\b(have|need) to pay\b|\bowed?\b"
+                    r"|\bhow much (did|do|was|is|should|must)\b.*\b(spen[dt]|pay|paid|cost|invoice|bill)\b"),
+]
+# A question about these lines has no other words than these and ordinary ones. "Printer" means it is about an item.
+INVOICE_WORDS = frozenset("""invoice bill receipt document total subtotal sub grand final whole full overall net sales tax taxes vat gst
+before without excluding excl ex minus with including incl included after plus due payable owe owed owing balance need must should""".split())
+
 
 def guide_for(names: dict[int, str], has_date: bool) -> tuple[Guide | None, dict[str, int]]:
     """The guide that fits these columns, and which column plays which role."""

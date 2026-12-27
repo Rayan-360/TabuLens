@@ -24,7 +24,8 @@ from typing import Callable
 
 from app.core import search
 from app.core.analytics import period_columns
-from app.core.guides import Guide, guide_for
+from app.core.guides import INVOICE_LINES, INVOICE_WORDS, Guide, guide_for
+from app.core.structurer import _total_kind
 from app.core.table_reasoner import _is_total_label, _num, analyse
 
 MAX_FACTS = 200
@@ -87,6 +88,7 @@ class Rec:
     extra: bool = False            # a total, or an opening or closing balance: not one of the listed things
     words: set[str] = field(default_factory=set)
     status: Callable[[int, int], str] = lambda r, c: "unchecked"
+    saved: dict[int, dict] = field(default_factory=dict)      # an invoice's numbers have their own keys and column names
 
 
 @dataclass
@@ -98,6 +100,7 @@ class View:
     rows: list[Rec]
     guide: Guide | None = None
     roles: dict[str, int] = field(default_factory=dict)
+    invoice: bool = False
 
 
 _NAME_COL = re.compile(r"\b(descriptions?|details?|particulars|narration|narrative|items?|names?|transactions?|products?|services?)\b", re.I)
@@ -108,11 +111,25 @@ _TOTAL = r"\b(amount|total|value)\b"
 _EDGE_ROW = re.compile(r"\b(opening|closing|brought|carried|b/f|c/f)\b", re.I)
 
 
+def _invoice(table: dict) -> View | None:
+    """An invoice as a list: its items, then its totals and charges as extra rows."""
+    names = {0: "Description", 1: "Quantity", 2: "Unit price", 3: "Line total"}
+    col_of = {**{n: c for c, n in names.items()}, "Amount": 3}
+    rows = []
+    for i, r in enumerate(search._invoice_rows(table["item"])):
+        saved = {col_of[x["column"]]: x for x in r["values"]}
+        # Every tax is printed under its own name, the first one too ("CGST 9%").
+        name = table["item"]["table"].get("tax_label") or r["label"] if r["label"] == "Tax" else r["label"]
+        rows.append(Rec(table, i, {0: name, **{c: x["value"] for c, x in saved.items()}}, name, None,
+                        r["section"] != "Invoice line", set(search._words(name)), saved=saved))
+    return View(names, {0: "text", 1: "number", 2: "number", 3: "number"}, 0, None, rows, invoice=True) if rows else None
+
+
 def view(table: dict) -> View | None:
     """A saved table as a list, or None when it is a statement (names against years) or has no headings."""
     item = table["item"]
     if item["table"].get("kind") != "generic":
-        return None
+        return _invoice(table)
     grid = item["table"]["cells"]
     layout = analyse(grid)
     if not layout.header_rows or period_columns(layout, grid):
@@ -193,6 +210,7 @@ class Ask:
     anchored: bool = False         # it is clearly about this list, not about a report
     role: str = ""
     level: bool = False
+    rows: list[Rec] | None = None  # exactly these rows: an invoice's total, tax or charge
     claimed: bool = False          # "I", or a day or month: only a list can be meant, even if it can't answer
 
 
@@ -208,6 +226,10 @@ _MANY = re.compile(r"\b(how many|number of|count( of)?)\b", re.I)
 _TIMES = re.compile(r"\btimes\b", re.I)
 _LAST = re.compile(r"\b(last|latest|most recent(ly)?|final|current(ly)?|closing|now)\b", re.I)
 _FIRST = re.compile(r"\b(first|earliest|opening)\b", re.I)
+_KINDS = re.compile(r"\b(different|distinct|separate|unique|kinds?|types?|lines?|rows?)\b", re.I)
+_PAID = re.compile(r"\bhow much (did|were|was)\b(?!.*\b(an?|each|per|one|single)\b).*\bcost\b", re.I)       # for all of them, not for one
+_RATE = re.compile(r"\b(rates?|percent(age)?)\b|%", re.I)
+_ONE = re.compile(r"\b(each|per|apiece|single)\b|\bhow much (is|does|for|was|did) (an?|one)\b", re.I)
 _COSTLY = re.compile(r"\b(expensive|cheap(est|er)?|prices?|priced|costs?|dearest)\b", re.I)
 
 # Ordinary words that say nothing about which row or column is meant.
@@ -307,6 +329,22 @@ def _by_name(v: View, pattern: str) -> int | None:
     return found[0] if len(found) == 1 else None
 
 
+def _invoice_total(q: str, v: View) -> list[Rec] | None:
+    """The total, tax or charge an invoice question asks for, if it asks about nothing else."""
+    if any(rx.search(q) for rx in (_MANY, _BIG, _SMALL, _MEAN, _WHEN, _RATE)):
+        return None
+    totals = [r for r in v.rows if r.extra]
+    kind_of = lambda r: next((k for k in ("subtotal", "tax", "grand_total") if r.saved[3]["key"] == f"total:{k}"), None) or _total_kind(r.name)
+    asked = [w for w in search._words(q) if w not in _PLAIN and w not in search._STOP and w not in INVOICE_WORDS]
+    if asked:                                      # by its printed name: "discount", "CGST"
+        named = [r for r in totals if all(_in(w, r.words) for w in asked)]
+        return named if len(named) == 1 else None
+    for kind, pattern in INVOICE_LINES:
+        if re.search(pattern, q, re.I):
+            return [r for r in totals if kind_of(r) == kind]
+    return None
+
+
 def read(question: str, v: View) -> Ask:
     q = re.sub(r"[’']s\b", "", question)
     q = re.sub(r"\b(give|show|tell) me\b", " ", q, flags=re.I)         # not the "me" of "who paid me"
@@ -317,6 +355,11 @@ def read(question: str, v: View) -> Ask:
         single = False
     a.anchored |= bool(a.start or a.end) and not (a.start and a.end and (a.end - a.start).days > 300)
     a.claimed = a.anchored
+    if v.invoice:
+        a.rows = _invoice_total(q, v)
+        if a.rows is not None:
+            a.op, a.col = "sum", 3
+            return a
     for rx, name in ((_OVER, "over"), (_UNDER, "under")):
         m = rx.search(q)
         if m:
@@ -324,7 +367,9 @@ def read(question: str, v: View) -> Ask:
             q = q[:m.start()] + " " + q[m.end():]
 
     many, times, big, small = bool(_MANY.search(q)), bool(_TIMES.search(q)), bool(_BIG.search(q)), bool(_SMALL.search(q))
-    mean, total, when, costly = bool(_MEAN.search(q)), bool(_SUM.search(q)), bool(_WHEN.search(q)), bool(_COSTLY.search(q))
+    mean, total, when, costly = bool(_MEAN.search(q)), bool(_SUM.search(q)), bool(_WHEN.search(q)), bool(_COSTLY.search(q)) or v.invoice and bool(_ONE.search(q))
+    kinds = many and bool(_KINDS.search(q))
+    paid = bool(_PAID.search(q))
     pick = "last" if _LAST.search(q) else "first" if _FIRST.search(q) else ""
 
     # 1. A line named outright: "closing balance", "total due", "tax".
@@ -349,7 +394,7 @@ def read(question: str, v: View) -> Ask:
             a.col = v.roles.get(a.role)
             if a.col is None:
                 a.col, a.sign = v.roles.get("amount"), 1 if a.role == "in" else -1
-    for rx in (_BIG, _SMALL, _MEAN, _SUM, _WHEN, _MANY):
+    for rx in (_BIG, _SMALL, _MEAN, _SUM, _WHEN, _MANY) + ((_KINDS,) if kinds else ()):
         q = rx.sub(" ", q)
     if v.guide or pick and not a.col:
         q = _LAST.sub(" ", _FIRST.sub(" ", q))
@@ -361,7 +406,7 @@ def read(question: str, v: View) -> Ask:
         words = [w for w in words if w not in used]
         a.anchored |= bool(used) and len(used) > 1
     # 4. The rest must be in the rows, or be ordinary words, or name a text column ("employees").
-    heads = {w for c, k in v.kinds.items() if k != "number" for w in search._words(v.names[c])}
+    heads = {w for c, k in v.kinds.items() if k != "number" for w in search._words(v.names[c])} | ({"invoice", "bill", "receipt"} if v.invoice else set())
     text = set().union(*(r.words for r in v.rows))
     for w in words:
         if _in(w, text) and w not in search._STOP and not (w in _PLAIN and w in ("item", "order", "one", "total")):
@@ -374,7 +419,7 @@ def read(question: str, v: View) -> Ask:
         qty, price, whole = (_by_name(v, p) for p in (_QTY, _PRICE, _TOTAL))
         numbers = [c for c, k in v.kinds.items() if k == "number"]
         a.col = (qty if many and not times and a.over is None and a.under is None else None) if many and qty is not None and not costly else \
-            whole if total and whole is not None else price if costly and price is not None else \
+            whole if (total or paid) and whole is not None else price if costly and price is not None else \
             whole if whole is not None else price if price is not None else numbers[0] if len(numbers) == 1 else None
         counts_things = qty is not None and a.col == qty
     else:
@@ -382,6 +427,8 @@ def read(question: str, v: View) -> Ask:
         counts_things = a.col is not None and not v.guide and not costly and a.over is None and a.under is None and \
             not re.search(f"{_PRICE}|{_TOTAL}|pay|salary|fee", v.names[a.col], re.I)
 
+    if kinds and not v.guide:
+        a.col, counts_things = None, False
     a.pick = pick
     if when:
         a.op = "when"
@@ -395,6 +442,8 @@ def read(question: str, v: View) -> Ask:
         a.op, a.pick = "value", pick or "last"
     elif total:
         a.op = "sum"
+    if v.invoice and a.op == "value" and not a.words and not a.unknown:
+        a.unknown = search._words(question)        # "What is the invoice number?" is not the sum of its lines
     if single and a.level:                         # the balance on a day is the last one up to it
         a.start = None
     return a
@@ -428,7 +477,7 @@ def _fact(r: Rec, c: int, v: View) -> dict:
     t = r.source
     day = _day(r, v)
     return {"label": r.name or "(no name)", "section": day, "column": v.names[c], "value": r.cells[c], "status": r.status(r.idx, c),
-            "key": f"{r.idx}:{c}", "year": r.when.year if r.when and r.when.year > 1 else None, "unit": "",
+            "key": f"{r.idx}:{c}", **{k: x for k, x in r.saved.get(c, {}).items() if k in ("key", "column", "status")}, "year": r.when.year if r.when and r.when.year > 1 else None, "unit": "",
             "document_id": t["document_id"], "document": t["document"], "table_id": t["item"]["id"], "table_index": t["index"],
             "page": t["item"]["page"], "list": True}
 
@@ -442,7 +491,9 @@ def answer(a: Ask, v: View, only: set[str] | None = None) -> dict | None:
     """-> {"answers", "calculation"} or None. only: row names chosen for a wider group."""
     inside = lambda r: (a.start is None or r.when and r.when >= a.start) and (a.end is None or r.when and r.when <= a.end)
     fits = lambda r: all(_in(w, r.words) for w in a.words) and (only is None or r.name in only)
-    if a.op == "named":
+    if a.rows is not None:
+        rows = a.rows
+    elif a.op == "named":
         rows = [r for r in v.rows if r.extra and search._words(r.name) == a.words]
     else:
         rows = [r for r in v.rows if inside(r) and fits(r)]
@@ -469,7 +520,7 @@ def answer(a: Ask, v: View, only: set[str] | None = None) -> dict | None:
         return None
     facts = [_fact(r, c, v) for r, c, _ in got[:MAX_FACTS]]
     like, xs = [r.cells[c] for r, c, _ in got], [x for *_, x in got]
-    row, col = got[0][0], v.names[got[0][1]]
+    row, col = got[0][0], facts[0]["column"]
     n = f"{len(got)} row{'s' if len(got) != 1 else ''}"
     shown = [_fmt(x, like) for x in xs]
     adding = " + ".join(shown[:12]) + (f" + … ({len(xs)} numbers)" if len(xs) > 12 else "")
@@ -540,6 +591,23 @@ def _self_check() -> None:
                     ("How much did I spend on trains?", None), ("How much did I spend in May?", None), ("What is my credit limit?", None)):
         assert got(q) == want, (q, got(q), read(q, bank))
     assert _dates(["02/13/2025", "03/04/2025"])[1] == date(2025, 3, 4) and _dates(["04/03/2025"])[0] == date(2025, 3, 4)
+    # An invoice, read from a scan: its items are a list, and its totals have words of their own.
+    bill = view(_table("i", {"kind": "invoice", "line_items": [
+        {"description": d, "qty": n, "unit_price": p, "line_total": t} for d, n, p, t in
+        (("STAPLER", 3, 16.5, 49.5), ("STICKY NOTES (PACK)", 20, 2.1, 42.0), ("SETUP", None, None, 8.5))],
+        "subtotal": 100.0, "tax": 9.0, "tax_label": "CGST 9%", "extras": [{"label": "SGST 9%", "amount": 9.0}, {"label": "DISCOUNT", "amount": 5.0}],
+        "grand_total": 113.0}))
+    for q, want in {"What do I owe?": "113", "total without tax": "100", "What is the total including tax?": "113", "How much tax was charged?": "18",
+                    "What is the CGST?": "9", "What discount did I get?": "5", "How many staplers were bought?": "3", "How much did the sticky notes cost?": "42",
+                    "How much is one stapler?": "16.50", "What is the most expensive item?": "16.50", "How many items were bought in total?": "23",
+                    "How many different items are on the invoice?": "3", "How much was setup?": "8.50",
+                    "How much did the printer cost?": None, "What is the tax rate?": None, "What is the invoice number?": None, "What is the IGST?": None,
+                    "What is the total for printers?": None, "When is the payment due?": None}.items():
+        a = read(q, bill)
+        r = None if a.unknown else answer(a, bill)
+        got = r and (r["calculation"] or r["answers"][0])["value"]
+        assert got == want, (q, got, want)
+    assert answer(read("What do I owe?", bill), bill)["answers"][0]["key"] == "total:grand_total"
     assert view(_table("y", {"kind": "generic", "cells": [["", "2025", "2024"], ["Revenue", "5", "4"], ["Costs", "3", "2"]]})) is None
     assert _same_word("grocery", "groceries") and _same_word("boxes", "box") and not _same_word("gas", "glass")
     print("records self-check passed")
