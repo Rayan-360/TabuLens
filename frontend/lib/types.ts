@@ -237,6 +237,7 @@ export interface AskResult {
   calculation: Calculation | null;
   brief: Brief | null;
   related: Fact[];
+  choices: { label: string; question: string; document_id: string | null }[];   // what an unclear question could mean
 }
 
 export interface FigurePoint {

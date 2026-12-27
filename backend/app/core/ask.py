@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from typing import Callable
 
-from app.core import brief, calc, guard, plan as planner, records, search, wording
+from app.core import brief, calc, guard, parts, plan as planner, records, search, wording
 from app.core.analytics import _KEY_ROWS, _label
 
 OLLAMA = "http://127.0.0.1:11434"
@@ -43,6 +43,7 @@ DEFAULT_MODEL = "granite4:3b"
 TIMEOUT = 120
 ROWS = 8               # rows taken from search
 MAX_CHOICES = 60       # keeps the prompt well inside the model's context
+BUTTONS = 6            # things to choose from when a question could mean several
 MAX_IDS = 12
 
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
@@ -251,7 +252,8 @@ def _fact(row: dict, v: dict) -> dict:
 
 class _NoAnswer(Exception):
     """A calculation that cannot be done, with the reason and the numbers found on the way."""
-    def __init__(self, message: str, rows: list[dict] = (), state: str = "not_found"):
+    def __init__(self, message: str, rows: list[dict] = (), state: str = "not_found", choices: list[dict] = ()):
+        self.choices = list(choices)
         super().__init__(message)
         self.rows, self.state = list(rows), state
 
@@ -290,6 +292,12 @@ def _named(question: str, item: str, label: str) -> bool:
             and f" {' '.join(words)} " in f" {' '.join(search._words(question))} ")
 
 
+def _is_total(item: str, label: str) -> bool:
+    """"current assets" is the row "Total current assets", when no row is called just that."""
+    words = search._words(item)
+    return len(words) > 1 and search._words(_label(label)) == ["total", *words]
+
+
 def _merge(rows: list[dict], used: Callable[[dict], dict]) -> list[dict]:
     """One row per document. A report often prints a line twice, in a summary and in a statement.
 
@@ -307,6 +315,21 @@ def _merge(rows: list[dict], used: Callable[[dict], dict]) -> list[dict]:
     return [r for r in rows if out[r["document_id"]] is r]
 
 
+def _pick_document(question: str, facts: list[dict]) -> list[dict]:
+    """The same question for one document at a time, for a person to choose from."""
+    names = {f["document_id"]: f["document"] for f in facts}
+    return [{"label": n, "question": question, "document_id": d} for d, n in names.items()][:BUTTONS] if len(names) > 1 else []
+
+
+def _pick_row(question: str, item: str, rows: list[dict]) -> list[dict]:
+    """The question with one row's exact name in it, for each row it could mean."""
+    labels = list(dict.fromkeys(r["label"] for r in rows if r["label"]))
+    at = re.search(rf"\b{re.escape(item)}\b", question, re.I) if item else None
+    years = " and ".join(dict.fromkeys(_YEAR.findall(question)))
+    return [{"label": _short(n, 60), "document_id": None, "question": question[:at.start()] + n + question[at.end():] if at else
+             f"What was {n}" + (f" in {years}?" if years else "?")} for n in labels][:BUTTONS] if len(labels) > 1 else []
+
+
 def _missing(item: str) -> str:
     """Said when the closest row is another line. The row itself is listed below it, not as the answer."""
     return f"“{_short(item, 80)}” isn’t in the saved tables. This is the closest row." if item else \
@@ -317,7 +340,7 @@ def _find_row(asked: str, item: str, rows: list[dict], used, choose, confirm) ->
     """(the row for this item, whether the second check agreed)."""
     if not rows:
         raise _NoAnswer(f"No saved row matches “{item}” with the years this needs.")
-    exact = [r for r in rows if _named(asked, item, r["label"])]
+    exact = [r for r in rows if _named(asked, item, r["label"])] or [r for r in rows if _is_total(item, r["label"])]
     if exact:
         return _merge(exact, used)[0], True        # named exactly: no model needed
     question = f"What was {item}?"
@@ -331,8 +354,8 @@ def _find_row(asked: str, item: str, rows: list[dict], used, choose, confirm) ->
         raise _NoAnswer(f"None of the saved rows is clearly “{item}”.", rows)
     if len({(r["document_id"], _label(r["label"])) for r in picked}) > 1 and not (
             len({r["document_id"] for r in picked}) == len(picked) and all(_same_thing(picked[0]["label"], r["label"]) for r in picked)):
-        raise _NoAnswer(f"Several different rows could be “{item}”. Check them below, or name one exactly.",
-                        picked + [r for r in rows if not any(r is p for p in picked)])
+        raise _NoAnswer(f"Several different rows could be “{item}”.",
+                        picked + [r for r in rows if not any(r is p for p in picked)], choices=_pick_row(asked, item, picked))
     if guard.different_kind(item, picked[0]):
         raise _NoAnswer(_missing(item), picked[:1])
     sure = confirm(question, picked[0])
@@ -441,8 +464,15 @@ def _elsewhere(row: dict, rows: list[dict]) -> str:
 
 def answer(question: str, load, *args, **kwargs) -> dict:
     """See _answer. Slips and short forms are put right first, and the same number printed in two places is offered once."""
+    previous = kwargs.pop("previous", "")
     question, guessed = wording.tidy(question.strip()[:search.MAX_QUESTION], load)
-    out = _answer(question, load, *args, **kwargs)
+    question = planner.follow_up(question, previous.strip()[:search.MAX_QUESTION])
+    question, fewer = parts.last_years(question, load())
+    asked = parts.split(question, load())
+    out = asked and _together(question, [(name, _answer(q, load, *args, **kwargs)) for name, q in asked]) or _answer(question, load, *args, **kwargs)
+    out.setdefault("choices", [])
+    if fewer and out["answers"]:
+        out["message"] = f"{fewer} {out['message']}".strip()
     if guessed and out["answers"]:                 # a name we had to guess: say so, and don't sound sure
         read = "I read " + ", ".join(f"“{a}” as “{b}”" for a, b in guessed) + "."
         out.update(state="possible", message=f"{read} {out['message']}".strip())
@@ -451,6 +481,49 @@ def answer(question: str, load, *args, **kwargs) -> dict:
         shown.setdefault((_label(f["label"]), f["column"], f["value"], f["document"]), f)
     out["related"] = list(shown.values())[:10 if out["answers"] else NEAREST]
     return out
+
+
+_SPENT = re.compile(r"\bhow much\b.*\b(spen[dt]|pay|paid|costs?)\b|\b(together|combined|altogether|in total)\b", re.I)
+
+
+def _together(question: str, found: list[tuple[str, dict]]) -> dict | None:
+    """The answers to the parts of one question, as one list. None: the parts say nothing, so ask it whole."""
+    lines, missing, messages, facts = [], [], [], {}
+    for name, r in found:
+        if r["state"] == "model_unavailable":
+            return None
+        if r.get("choices"):                       # choosing asks the whole question again, not only this part
+            whole = [{**c, "question": question if c["question"] == r["question"] else question.replace(name, c["label"], 1)} for c in r["choices"]]
+            return {**r, "question": question, "message": f"“{_short(name, 60)}”: {r['message']}", "choices": whole}
+        if r["brief"] and r["state"] == "possible":  # a general summary, for want of the thing itself
+            made = []
+        elif r["calculation"]:
+            made = [{**{k: r["calculation"][k] for k in ("text", "value", "formula", "note", "provisional")}, "facts": r["answers"]}]
+            made[0]["text"] = f"{_short(name, 60).capitalize()}: {made[0]['text']}" if r["calculation"]["op"] == "list" else made[0]["text"]
+        elif r["brief"]:
+            made = r["brief"]["lines"]
+        else:
+            made = [{"text": f"{f['label']}, {f['column']}.", "value": f["value"], "formula": "", "note": "",
+                     "provisional": f["status"] == "needs_review", "facts": [f]} for f in r["answers"]]
+        if len(made) > 10:
+            return None
+        lines += made
+        facts.update({(f["table_id"], f["key"]): f for f in r["answers"]})
+        if not made:
+            missing.append(f"“{_short(name, 60)}”")
+        elif r["state"] == "possible":
+            messages.append(f"“{_short(name, 60)}” may not be exactly right: check the row name.")
+    if not lines:
+        return None
+    # "How much did I spend on cables and adapters?" wants the sum as well.
+    if not missing and len(lines) == len(found) and _SPENT.search(question) and all(f.get("list") for f in facts.values()) and \
+            len({f["column"] for f in facts.values()}) == 1 and None not in (xs := [calc.number(x) for x in lines]):
+        lines.append({"text": "Together.", "value": records._fmt(sum(xs), [x["value"] for x in lines]), "formula": " + ".join(x["value"] for x in lines), "note": "",
+                      "provisional": any(x["provisional"] for x in lines), "facts": list(facts.values())})
+    if missing:
+        messages.append(f"{' and '.join(missing)} {'aren’t' if len(missing) > 1 else 'isn’t'} in the saved tables.")
+    return {"question": question, "state": "possible" if messages else "answered", "message": " ".join(messages), "answers": list(facts.values()),
+            "calculation": None, "brief": {"title": "", "lines": lines, "note": ""}, "related": []}
 
 
 def _answer(question: str, load: Callable[[], list[dict]],
@@ -500,7 +573,8 @@ def _answer(question: str, load: Callable[[], list[dict]],
     if found["state"] != "answered":
         return {**empty, **other}
     if {f["document_id"] for f in other["answers"]} != {f["document_id"] for f in found["answers"]}:
-        return {**empty, "state": "not_found", "message": "More than one document has an answer to that. Choose one under Search, then ask again."}
+        return {**empty, "state": "not_found", "message": "More than one document has an answer to that. Choose one.",
+                "choices": _pick_document(question, other["answers"] + found["answers"])}
     return found
 
 
@@ -510,6 +584,10 @@ def _from_lists(question: str, tables: list[dict], group, several: bool, alone: 
     for v in records.views(tables):
         a, doc = records.read(question, v), v.rows[0].source["document"]
         note = f"From {doc}" if several else ""
+        ways = records.two_ways(question, v)
+        if ways and alone and len({str(r and [f["label"] for f in r["answers"]]) for r in (records.answer(records.read(q, v), v) for _, q in ways)}) > 1:
+            return {"state": "not_found", "answers": [], "message": "That could mean two things. Choose one.",
+                    "choices": [{"label": n, "question": q, "document_id": v.rows[0].source["document_id"]} for n, q in ways]}, None
         if not a.unknown and (a.anchored or a.words or a.col is not None or a.op != "value"):
             r = records.answer(a, v)
             if r and v.invoice:                    # wait: another invoice may have an answer too
@@ -545,7 +623,8 @@ def _from_lists(question: str, tables: list[dict], group, several: bool, alone: 
         a, found = invoices[0]
         return (found, None) if a.anchored or alone else (None, found)
     if invoices:
-        other = {"state": "not_found", "answers": [], "message": f"{len(invoices)} invoices have an answer to that. Choose one under Search, then ask again."}
+        other = {"state": "not_found", "answers": [], "message": f"{len(invoices)} invoices have an answer to that. Choose one.",
+                 "choices": _pick_document(question, [f for _, r in invoices for f in r["answers"]])}
         return (other, None) if alone else (None, other)
     return None, other
 
@@ -646,7 +725,7 @@ def _precise(question: str, load, choose, confirm) -> dict:
             return _calculate(question, p, tables, load, choose, confirm)
         except _NoAnswer as e:
             facts = [_fact(r, v) for r in e.rows for v in r["values"]]
-            return {"state": e.state, "message": str(e), "answers": [], "calculation": None, "related": facts[:10]}
+            return {"state": e.state, "message": str(e), "answers": [], "calculation": None, "related": facts[:10], "choices": e.choices}
     return {**_look_up(question, load, choose, confirm), "calculation": None}
 
 
@@ -665,7 +744,8 @@ def _look_up(question: str, load: Callable[[], list[dict]], choose, confirm) -> 
                 "message": "No saved number matches that question" + (f" for {years}." if years else ".")}
     # A question that names one row exactly needs no model.
     wanted = planner.item_of(question)
-    named = [i for i, o in enumerate(options) if _named(question, wanted, o["row"]["label"])]
+    named = [i for i, o in enumerate(options) if _named(question, wanted, o["row"]["label"])] or [
+        i for i, o in enumerate(options) if _is_total(wanted, o["row"]["label"])]
     exact = bool(named)
     if named and len({o["row"]["document_id"] for o in (options[i] for i in named)}) == 1:
         try:                                       # the same line in two tables that agree is one answer
@@ -706,14 +786,16 @@ def _look_up(question: str, load: Callable[[], list[dict]], choose, confirm) -> 
         # Numbers from several rows are a guess, not an answer: show them only as matches.
         facts = [facts[i] for i in picked] + [f for i, f in enumerate(facts) if i not in picked]
         answers, picked, state = [], [], "not_found"
-        message = "Several different rows could match. Check them below, or ask about one item at a time."
+        message = "Several different rows could match."
         found = [options[i]["row"] for i in found_rows]
         if len({r["document_id"] for r in found}) > 1 and all(_same_thing(found[0]["label"], r["label"]) for r in found):
-            message = "Several documents have this row. Choose one document to search, or ask to compare them."
+            message = "Several documents have this row. Choose one document, or ask to compare them."
     if state == "answered":
         message = _elsewhere(options[picked[0]]["row"], [o["row"] for o in options])
     chosen = set(picked)
-    return {"state": state, "message": message, "answers": answers,
+    unsure = [] if len(rows) < 2 else _pick_document(question, [_fact(r, r["values"][0]) for r in found]) if "Choose one document" in message else \
+        _pick_row(question, wanted, found)
+    return {"state": state, "choices": unsure, "message": message, "answers": answers,
             "related": [f for i, f in enumerate(facts) if f and i not in chosen][:10]}
 
 
@@ -883,6 +965,21 @@ def _self_check() -> None:
     assert not a["answers"] and "More than one document" in a["message"], a
     a = answer("What is the tax rate?", lambda: [cut], down, yes)            # not the tax itself
     assert not a["answers"], a
+    # Two things at once, the last years, and something to choose from when it could mean several.
+    a = answer("What were revenue and net profit in 2025?", income, down, yes)
+    assert a["state"] == "answered" and [x["value"] for x in a["brief"]["lines"]] == ["12,400", "2,250"] and len(a["answers"]) == 2, a
+    a = answer("What were revenue and goodwill in 2025?", income, lambda q, o: [], yes, sort=lambda q: "one_number")
+    assert a["state"] == "possible" and len(a["brief"]["lines"]) == 1 and "goodwill" in a["message"], a
+    a = answer("How much did the lamp and the stapler cost?", lambda: [_table("both.png", {"kind": "invoice", "line_items": [
+        {"description": n, "qty": 2, "unit_price": p, "line_total": 2 * p} for n, p in (("STAPLER", 5.0), ("LAMP", 9.0))], "grand_total": 28.0})], down, yes)
+    assert [calc._num(x["value"]) for x in a["brief"]["lines"]] == [18, 10, 28] and a["brief"]["lines"][-1]["text"] == "Together.", a
+    a = answer("What is the grand total and the price of the lamp?", lambda: bills, down, yes)
+    assert [c["document_id"] for c in a["choices"]] == ["STAPLER.png", "LAMP.png"] and "price of the lamp" in a["choices"][0]["question"], a
+    a = answer("Which items cost over 8?", lambda: bills[:1], down, yes)
+    assert [c["label"] for c in a["choices"]] == ["Unit price", "Line total"], a
+    assert answer(a["choices"][1]["question"], lambda: bills[:1], down, yes)["answers"], a
+    a = answer("profit row in 2025", income, pick(("Net profit", "FY2025"), ("Gross profit", "FY2025")), yes)
+    assert {c["question"] for c in a["choices"]} == {"What was Net profit in 2025?", "What was Gross profit in 2025?"} or len(a["choices"]) == 2, a
     # "Since 2023" runs up to the latest year, for a row's own name and for an everyday word.
     long = [_table("r.pdf", {"kind": "generic", "cells": [["", "2025", "2024", "2023", "2022"], ["Net sales", "1,400", "1,300", "1,200", "1,000"],
                                                           ["Net income", "90", "80", "70", "60"]]})]

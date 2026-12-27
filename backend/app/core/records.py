@@ -226,7 +226,7 @@ _MANY = re.compile(r"\b(how many|number of|count( of)?)\b", re.I)
 _TIMES = re.compile(r"\btimes\b", re.I)
 _LAST = re.compile(r"\b(last|latest|most recent(ly)?|final|current(ly)?|closing|now)\b", re.I)
 _FIRST = re.compile(r"\b(first|earliest|opening)\b", re.I)
-_KINDS = re.compile(r"\b(different|distinct|separate|unique|kinds?|types?|lines?|rows?)\b", re.I)
+_KINDS = re.compile(r"\b(different|distinct|separate|unique|kinds?|types?|lines?(?! (total|amount))|rows?)\b", re.I)
 _PAID = re.compile(r"\bhow much (did|were|was)\b(?!.*\b(an?|each|per|one|single)\b).*\bcost\b", re.I)       # for all of them, not for one
 _RATE = re.compile(r"\b(rates?|percent(age)?)\b|%", re.I)
 _ONE = re.compile(r"\b(each|per|apiece|single)\b|\bhow much (is|does|for|was|did) (an?|one)\b", re.I)
@@ -308,13 +308,19 @@ def _month_end(d: date) -> date:
     return (d.replace(day=28) + timedelta(4)).replace(day=1) - timedelta(1)
 
 
+def _says(question: str, v: View) -> list[str]:
+    """The question's words, without the ordinary ones. "Amount" stays when a column is called just that."""
+    heads = set() if v.guide else {n.strip().lower() for n in v.names.values()}
+    return [w for w in search._words(question) if w not in search._STOP or w in heads]
+
+
 def _column(words: list[str], v: View) -> tuple[int | None, list[str]]:
     """The number column these words name best, and the words it used up."""
     best: list[tuple[tuple, int, list[str]]] = []
     for c, kind in v.kinds.items():
         if kind != "number":
             continue
-        name = [w for w in search._words(v.names[c]) if w not in search._STOP and w != "money"]
+        name = [w for w in search._words(v.names[c]) if (w not in search._STOP or w == v.names[c].strip().lower()) and w != "money"]
         used = [w for w in words if _in(w, set(name))]
         if used:
             best.append(((len(used), len(used) / len(name)), c, used))
@@ -343,6 +349,18 @@ def _invoice_total(q: str, v: View) -> list[Rec] | None:
         if re.search(pattern, q, re.I):
             return [r for r in totals if kind_of(r) == kind]
     return None
+
+
+def two_ways(question: str, v: View) -> list[tuple[str, str]]:
+    """"Items over 50" can mean the price of one or the whole line. -> [(column, the question asked that way)]"""
+    price, whole = _by_name(v, _PRICE), _by_name(v, _TOTAL)
+    a = read(question, v)
+    if v.guide or price is None or whole is None or (a.over is None and a.under is None) or a.unknown or \
+            _column(_says(question, v), v)[0] is not None:
+        return []
+    q = re.sub(r"\b(costs?|costing|priced)\b", " ", question, flags=re.I)
+    m = _OVER.search(q) or _UNDER.search(q)
+    return [(v.names[c], re.sub(r"\s+", " ", f"{q[:m.start()]} with {v.names[c].lower()} {q[m.start():]}")) for c in (price, whole)] if m else []
 
 
 def read(question: str, v: View) -> Ask:
@@ -402,7 +420,7 @@ def read(question: str, v: View) -> Ask:
 
     # 3. A column by its own name, or by what "price" and "how much" usually mean.
     if a.col is None:
-        a.col, used = _column([w for w in words if w not in search._STOP], v)
+        a.col, used = _column([w for w in words if w in _says(q, v)], v)
         words = [w for w in words if w not in used]
         a.anchored |= bool(used) and len(used) > 1
     # 4. The rest must be in the rows, or be ordinary words, or name a text column ("employees").
@@ -418,7 +436,7 @@ def read(question: str, v: View) -> Ask:
     if a.col is None and not v.guide:
         qty, price, whole = (_by_name(v, p) for p in (_QTY, _PRICE, _TOTAL))
         numbers = [c for c, k in v.kinds.items() if k == "number"]
-        a.col = (qty if many and not times and a.over is None and a.under is None else None) if many and qty is not None and not costly else \
+        a.col = (qty if not times else None) if many and qty is not None and not costly and a.over is None and a.under is None else \
             whole if (total or paid) and whole is not None else price if costly and price is not None else \
             whole if whole is not None else price if price is not None else numbers[0] if len(numbers) == 1 else None
         counts_things = qty is not None and a.col == qty
@@ -432,7 +450,7 @@ def read(question: str, v: View) -> Ask:
     a.pick = pick
     if when:
         a.op = "when"
-    elif many:
+    elif many or (a.over is not None or a.under is not None) and re.match(r"\s*(which|what|list|show)\b.*\b(items?|products?|things|rows|lines|ones)\b", question, re.I):
         a.op = "sum" if counts_things and not times else "count"
     elif mean:
         a.op = "average"
@@ -607,6 +625,7 @@ def _self_check() -> None:
         r = None if a.unknown else answer(a, bill)
         got = r and (r["calculation"] or r["answers"][0])["value"]
         assert got == want, (q, got, want)
+    assert answer(read("How many items with line total over 40?", bill), bill)["calculation"]["value"] == "2"
     assert answer(read("What do I owe?", bill), bill)["answers"][0]["key"] == "total:grand_total"
     assert view(_table("y", {"kind": "generic", "cells": [["", "2025", "2024"], ["Revenue", "5", "4"], ["Costs", "3", "2"]]})) is None
     assert _same_word("grocery", "groceries") and _same_word("boxes", "box") and not _same_word("gas", "glass")

@@ -208,7 +208,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
     setAsked(null); setData(null); setPicked(null); setError(null);
   }, [scope]);
 
-  async function ask(text: string) {
+  async function ask(text: string, only?: string | null) {
     const q = text.trim();
     if (!q || busy) return;
     const mine = ++request.current;
@@ -219,7 +219,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
     // Earlier questions are asked again when chosen, so an old answer is never shown as current.
     setEarlier((list) => [q, ...list.filter((x) => x !== q)].slice(0, 6));
     try {
-      const found = await askQuestion(q, scope || null, previous.current);
+      const found = await askQuestion(q, only || scope || null, previous.current);
       if (mine === request.current) previous.current = found.question;
       // A follow-up is kept in full, so it still makes sense when asked again on its own.
       setEarlier((list) => [...new Set(list.map((x) => (x === q ? found.question : x)))]);
@@ -250,6 +250,12 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
       requestAnimationFrame(() => document.querySelector(".origin")?.scrollIntoView({ block: "start" }));
     }
   }
+  // Two documents can have the same name, so say when each was added.
+  const choiceName = (c: AskResult["choices"][number]) => {
+    const doc = docs.find((d) => d.id === c.document_id);
+    const twice = doc && c.label === doc.name && docs.filter((d) => d.name === doc.name).length > 1;
+    return twice ? `${c.label} (${new Date(doc.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })})` : c.label;
+  };
   const row = (f: Fact, big = false) => (
     <FactButton key={idOf(f)} f={f} big={big} on={!!picked && idOf(picked) === idOf(f)} onPick={() => choose(f)} />
   );
@@ -309,9 +315,14 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
             <section className="finding">
               <p className="asked">{asked}</p>
               {data.question !== asked && <p className="quiet">Understood as: {data.question}</p>}
-              <h2 className={warn ? "warn" : ""}>{warn && <Icon name="alert" />}{TITLE[data.state]}</h2>
+              <h2 className={warn ? "warn" : ""}>{warn && <Icon name="alert" />}{data.choices.length ? "Which one do you mean?" : TITLE[data.state]}</h2>
               {data.state === "model_unavailable" ? <p>Try the exact name of a row, such as “Net profit in 2025”.</p>
                 : data.message && <p className={data.brief ? "quiet" : ""}>{data.message}</p>}
+              {data.choices.length > 0 && (
+                <div className="starters choices" role="group" aria-label="Choose what you mean">
+                  {data.choices.map((c, i) => <button key={i} type="button" onClick={() => ask(c.question, c.document_id)}>{choiceName(c)}</button>)}
+                </div>
+              )}
               {doubtful && <p className="warn">Some of these numbers need review. Compare them with the source.</p>}
               {data.calculation && (
                 <div className="worked">
@@ -354,7 +365,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
                 </>
               )}
               {data.related.length > 0 && (
-                <details className="more" open={!data.answers.length}>
+                <details className="more" open={!data.answers.length && !data.choices.length}>
                   <summary>{data.answers.length ? "Other numbers found" : "Closest rows"} <span>{data.related.length}</span></summary>
                   <ul className="numbers">{data.related.map((f) => row(f))}</ul>
                 </details>

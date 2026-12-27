@@ -97,7 +97,7 @@ def plan(question: str) -> Plan | None:
             x, y = item_of(m["x"]), item_of(m["y"])
             if x and y:
                 return Plan("ratio", x, y, years, times=times)
-    if _EXTREME.search(q) and (_WHICH_YEAR.search(q) or not years):
+    if _EXTREME.search(q) and (_WHICH_YEAR.search(q) or len(years) != 1):
         item = item_of(q, _WHICH_YEAR, _EXTREME)
         return Plan("extreme", item, years=years, highest=not _LOW.search(q)) if item else None
     if _AVERAGE.search(q):
