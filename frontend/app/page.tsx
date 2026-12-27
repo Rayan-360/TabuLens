@@ -193,7 +193,7 @@ export default function Home() {
     const it = d.items[index];
     const s = tableState(it);
     const base = `${d.name.replace(/\.[^.]+$/, "")}-page${it.page}-table${index + 1}${it.corrections.length ? "-corrected" : ""}`;
-    if (format === "csv") return download(`${base}.csv`, csvOf(it.table), "text/csv");
+    if (format === "csv") return download(`${base}.csv`, `\uFEFF${csvOf(it.table)}`, "text/csv");     // the mark makes Excel read €, ₹ and accents
     download(`${base}.json`, JSON.stringify({
       document: d.name, checked_at: d.created_at, page: it.page,
       status: { sign_off: signOffText({ reviewed: it.reviewed, failed: s.failed }), coverage: coverageText(s) },

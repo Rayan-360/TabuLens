@@ -15,8 +15,6 @@ import threading
 
 from app.core import document, structurer, tatr_extractor
 
-PROVIDER = "local (Table Transformer + TrOCR)"
-
 # One request on the GPU at a time: a second concurrent request would only
 # compete for the same 8 GB of memory (design review: cap GPU concurrency).
 _GPU_LOCK = threading.Lock()
@@ -35,7 +33,6 @@ def _structure(raw: dict, page: document.Page, lines: list[list[dict]]) -> dict:
     else:
         out = {"kind": "generic", "cells": raw["cells"], "confidence": raw["confidence"],
                "boxes": {f"{r}:{c}": b for r, row in enumerate(raw["boxes"]) for c, b in enumerate(row) if b}}
-    out["_provider"] = PROVIDER
     out["source"] = raw["source"]
     out["bbox"] = raw["bbox"]
     if raw.get("small_text"):
@@ -82,13 +79,3 @@ def extract_document(data: bytes, mime_type: str = "") -> dict:
         where = f"any of the {len(pages)} page(s) read" if pdf else "the image"
         raise ValueError(f"No table was found in {where}.")
     return {"items": items, "pages_total": total, "pages_read": len(pages), "page_images": previews}
-
-
-def extract(image_bytes: bytes, mime_type: str = "image/png") -> dict:
-    """Single-table API (kept for scripts): the largest table of the document."""
-    doc = extract_document(image_bytes, mime_type)
-
-    def size(it):
-        t = it["table"]
-        return len(t.get("cells") or t.get("line_items") or [])
-    return max(doc["items"], key=size)["table"]

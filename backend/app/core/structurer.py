@@ -4,7 +4,7 @@ Input  (from tatr_extractor):
   table  = {"cells": [[str]], "confidence": [[float]], ...}
   totals = [[{"text", "confidence", "x0"}, ...], ...]     # lines under the table
 
-Output (same shape the Groq extractor returns, so the UI and reasoner are unchanged):
+Output (what reasoner.py checks):
   {"line_items": [{description, qty, unit_price, line_total, confidence:{...}}],
    "subtotal", "tax", "grand_total", "totals_confidence": {...}}
 
@@ -18,6 +18,7 @@ Run standalone to self-check:  python -m app.core.structurer
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 # Header keyword -> field. Checked in order; the first match wins for a column.
 _HEADER_KEYS = [
@@ -40,6 +41,7 @@ _BLANK = {"", "-", "\u2013", "\u2014"}
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?|-?\.\d+")
 
 
+@lru_cache(maxsize=65536)            # a question reads every saved number, several times over
 def parse_number(text: str) -> float | None:
     """'1,120.00' -> 1120.0, '$ 54.00' -> 54.0, '(12.50)' -> -12.5. None if no number."""
     if not text:

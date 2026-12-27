@@ -9,7 +9,7 @@ Everything runs on your own computer. No API key is needed.
 
 1. **Reads** PDFs and images. Digital PDFs are read from their own text; scans and
    images use Table Transformer (rows and columns) and TrOCR (text).
-2. **Checks the arithmetic** of invoices, balance sheets, P&L statements and other
+2. **Checks the arithmetic** of invoices (with discounts, fees and several taxes), balance sheets, P&L statements and other
    tables: totals, subtotals, and Assets = Liabilities + Equity. A pattern is trusted
    only if it holds in at least half of a table's columns.
 3. **Points out unusual values** (for example, a huge jump between years). These are
@@ -17,9 +17,10 @@ Everything runs on your own computer. No API key is needed.
 4. **Shows insights** such as growth and margins, computed by fixed formulas.
 5. **Lets a person review**: correct a number, see it re-checked, and sign it off.
 6. **Saves everything**: documents, checks, corrections and sign-offs.
-7. **Answers questions** such as "What were net sales in 2025?". A small AI model on
-   your computer chooses the row but never sees or writes a number. TabuLens copies the
-   saved value, with its source and a trust label.
+7. **Answers questions** such as "What were net sales in 2025?", "How much did revenue
+   grow?" or "How much did I spend on groceries in March?". A small AI model on your
+   computer may choose the row but never sees or writes a number. TabuLens copies the saved
+   values, does any sum itself, and shows the source.
 
 ## The website
 
@@ -35,7 +36,7 @@ your system. Your choice is remembered. Animations are off if your system asks f
 motion. Red means a failed check or a delete, and amber means it needs a look. Nothing is
 green, because neither a passing check nor a sign-off proves that a number is right.
 
-**"31 of 34 extracted numbers are in passing checks"** counts only numbers recorded in a
+**"31 of 34 numbers checked"** counts only numbers recorded in a
 passing check. Shaded numbers are not. A few checks don't record every row they use, so the
 count can be too low but never too high. It can't show rows that were never read.
 
@@ -61,13 +62,15 @@ npm install
 npm run dev              # http://localhost:3000
 ```
 
+The website only opens on this computer. Its Next.js version (14.2.15) has known security
+problems, so do not make it reachable from a network before upgrading.
+
 **Questions (optional).** Install [Ollama](https://ollama.com/download), then run
 `ollama pull granite4:3b` (2.1 GB). To be sure nothing can use Ollama's cloud, put
 `{"disable_ollama_cloud": true}` in `.ollama/server.json` in your home folder and restart
 Ollama. Everything else works without it. `TABULENS_MODEL` selects another local model.
 
-To use the Groq vision model instead (images only), copy `backend/.env.example` to
-`backend/.env`, set `EXTRACTOR=groq` and add your `GROQ_API_KEY`. Images are then sent to Groq.
+Settings can go in `backend/.env`; see `backend/.env.example`.
 
 ## Saved documents and privacy
 
@@ -84,13 +87,10 @@ All database code is in `app/core/store.py`, so a move to Postgres only replaces
 
 ```bash
 cd backend
-python -m app.core.structurer        # also: table_reasoner, reasoner, review,
-                                     #       analytics, corrections, store, search, ask
-pip install httpx
-python scripts/check_api.py          # the whole API, with the real models and a temporary database
+python scripts/check_all.py          # everything below, about a minute (needs Node 22.18+)
 
-cd ../frontend
-node --test lib/status.test.mjs      # how results are counted and worded (needs Node 22.18+)
+python -m app.core.structurer        # one part alone; most files in app/core have a self-check
+python scripts/check_api.py          # the whole API, with the real models and a temporary database
 ```
 
 ## Evaluation (FinTabNet.c)
@@ -106,8 +106,8 @@ python scripts/eval_anomalies.py                   # unusual-value detection
 python scripts/eval_ask.py --set tune --real 100   # questions (needs Ollama)
 ```
 
-`eval_ask.py --set final` is a separate set of questions. Do not use its results to
-improve the prompt or the search.
+The `eval_ask.py` sets ending in `final` are separate questions. Do not use their results
+to improve anything.
 
 Known limits:
 
@@ -127,8 +127,9 @@ Known limits:
 - The AI cannot change a number but can choose the wrong row. "Answer" means a second
   check agreed twice; "Possible match" means it did not. Open the table to make sure.
 - The row it chooses can occasionally differ when the same question is asked again.
-- It finds numbers and does not calculate. Company names are matched only if they are
-  in the file name or the table.
+- It calculates only what it has a fixed rule for: growth, shares, totals, averages, highest
+  and lowest. Company names are matched only if they are in the file name or the table.
+- An invoice discount is recognised by words such as "discount", "rebate" or "less".
 
 ## Layout
 
@@ -137,7 +138,6 @@ backend/app/main.py                  API
 backend/app/core/document.py         PDF or image -> pages
 backend/app/core/tatr_extractor.py   table structure and OCR
 backend/app/core/local_extractor.py  every table in a document
-backend/app/core/extractor.py        optional Groq extractor
 backend/app/core/structurer.py       cells -> invoice fields, number parsing
 backend/app/core/reasoner.py         invoice checks
 backend/app/core/table_reasoner.py   checks for any other financial table
@@ -146,8 +146,15 @@ backend/app/core/review.py           does a person need to look?
 backend/app/core/corrections.py      apply one correction
 backend/app/core/store.py            saved documents (SQLite)
 backend/app/core/search.py           finds rows for a question, with a trust label per number
-backend/app/core/ask.py              answers a question with a local AI model
-backend/scripts/                     samples, evaluation and API check
+backend/app/core/suggest.py          likely misreadings that explain a failed check
+backend/app/core/overview.py         one view of a whole document, and comparing two
+backend/app/core/ask.py              answers a question; a local AI model may choose the row
+backend/app/core/plan.py, calc.py    growth, shares and averages: spot the question, do the sum
+backend/app/core/brief.py            broad questions ("give me a summary")
+backend/app/core/records.py          questions about lists such as bank statements
+backend/app/core/guides.py           the few words that depend on the kind of document
+backend/app/core/guard.py            says "not found" instead of showing the wrong row
+backend/scripts/                     samples, evaluation and checks (check_all.py runs them all)
 frontend/app/page.tsx                website: pages, loading and saving
 frontend/app/bench.tsx               a document: source, table, Proof view, corrections, sign-off
 frontend/app/ask.tsx                 questions, with the answer's row and source page

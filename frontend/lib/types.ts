@@ -26,7 +26,6 @@ export interface InvoiceTable {
   extras?: { label: string; amount: number; confidence?: { amount?: number } }[];
   totals_confidence?: Record<string, number>;
   small_text?: boolean;
-  _provider?: string;
 }
 
 /** Any other financial table (balance sheet, P&L, ...), checked by the generic reasoner. */
@@ -35,7 +34,6 @@ export interface GenericTable {
   cells: string[][];
   confidence: number[][];
   small_text?: boolean;         // letters too small to read reliably
-  _provider?: string;
 }
 
 export type Table = InvoiceTable | GenericTable;

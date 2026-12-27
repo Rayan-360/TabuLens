@@ -725,11 +725,6 @@ def extract_lines_below(image: Image.Image, table_bbox: list[int],
     return out
 
 
-def extract_tables_from_bytes(image_bytes: bytes) -> list[dict]:
-    import io
-    return extract_tables(Image.open(io.BytesIO(image_bytes)))
-
-
 def _print_table(i: int, t: dict) -> None:
     print(f"\nTable {i + 1}  bbox={t['bbox']}  score={t['score']}")
     widths = [max(len(row[c]) for row in t["cells"]) for c in range(len(t["cells"][0]))] if t["cells"] else []

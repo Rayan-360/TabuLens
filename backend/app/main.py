@@ -15,10 +15,6 @@ an item is    {"id", "version", "page", "table", "validation", "review", "analyt
                "suggestions", "corrections", "reviewed", "reviewed_at"}.
 An out-of-date "version" gets 409: the table changed since the client loaded it.
 
-Extractor is chosen by the EXTRACTOR env var:
-  local (default) — Table Transformer + TrOCR on the local GPU, no API key; PDFs and images
-  groq            — Groq vision model (needs GROQ_API_KEY); images only
-
 There are no logins: this is a single-user app for one computer. Requests from other
 websites (Origin) or through another host name (DNS rebinding) are refused, because
 saved documents would otherwise be reachable from any page open in the browser.
@@ -29,7 +25,6 @@ End-to-end check:  python scripts/check_api.py
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import PurePath
@@ -43,25 +38,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.core import analytics, ask, corrections, document, overview, reasoner, review, store, suggest, table_reasoner
+from app.core import analytics, ask, corrections, local_extractor, overview, reasoner, review, store, suggest, table_reasoner
 
 load_dotenv()  # reads backend/.env
 
-EXTRACTOR = os.environ.get("EXTRACTOR", "local").lower()
 MAX_UPLOAD_MB = 25
 ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 log = logging.getLogger("tabulens")
 
-if EXTRACTOR == "groq":
-    from app.core import extractor as _groq
-else:
-    from app.core import local_extractor as _local
-
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if EXTRACTOR != "groq":
-        await run_in_threadpool(_local.warm_up)   # load models before the first request
+    await run_in_threadpool(local_extractor.warm_up)   # load models before the first request
     yield
 
 
@@ -107,15 +95,8 @@ def _assess(table: dict) -> dict:
 
 
 def _read(data: bytes, mime: str) -> dict:
-    if EXTRACTOR == "groq":
-        if document.is_pdf(data, mime):
-            raise ValueError("PDFs need the local extractor (EXTRACTOR=local).")
-        pages, _ = document.load(data, mime)
-        doc = {"items": [{"page": 1, "table": _groq.extract(data, mime)}],
-               "pages_total": 1, "pages_read": 1, "page_images": {1: document.preview(pages[0].image)}}
-    else:
-        ask.unload()                              # 8 GB is tight for OCR and the AI model together
-        doc = _local.extract_document(data, mime)
+    ask.unload()                              # 8 GB is tight for OCR and the AI model together
+    doc = local_extractor.extract_document(data, mime)
     for item in doc["items"]:
         item.update(_assess(item["table"]))
     return doc
@@ -123,7 +104,7 @@ def _read(data: bytes, mime: str) -> dict:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "extractor": EXTRACTOR}
+    return {"status": "ok"}
 
 
 @app.post("/extract")

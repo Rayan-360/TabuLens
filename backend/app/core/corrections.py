@@ -116,7 +116,7 @@ def _self_check() -> None:
     charged = {**inv, "extras": [{"label": "Discount", "amount": 10.0, "confidence": {"amount": 0.4}}]}
     t, log = apply(charged, charged, "extra:0:amount", "12")
     assert t["extras"][0] == {"label": "Discount", "amount": 12, "confidence": {"amount": 1.0}} and log["where"] == "Discount"
-    bad += [(inv, k, "5") for k in ("extra:0:amount", "line:5:qty", "line:0:description", "total:kind", "total:_provider", "line:-1:qty", "1:1")]
+    bad += [(inv, k, "5") for k in ("extra:0:amount", "line:5:qty", "line:0:description", "total:kind", "line:-1:qty", "1:1")]
     for table, k, v in bad:
         try:
             apply(table, table, k, v)

@@ -28,6 +28,7 @@ import difflib
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from app.core.structurer import parse_number
 
@@ -145,6 +146,12 @@ class Layout:
 # ---------------------------------------------------------------- 1. layout
 
 def analyse(cells: list[list[str]]) -> Layout:
+    """The same cells give the same, shared Layout: read it, never change it."""
+    return _analyse(tuple(map(tuple, cells)))
+
+
+@lru_cache(maxsize=4096)
+def _analyse(cells: tuple[tuple[str, ...], ...]) -> Layout:
     n_cols = max((len(r) for r in cells), default=0)
     grid = [list(r) + [""] * (n_cols - len(r)) for r in cells]
 
