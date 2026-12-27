@@ -1,0 +1,156 @@
+"""Questions about tables that are lists of things: bank statements, invoices, payroll, prices.
+
+Every document here is made up. (table, question, right value); None = the table cannot answer it,
+so no number may be shown. Values are compared as numbers when they are numbers.
+
+All of it was written before the engine. TUNE may be used to improve it. FINAL must not be,
+and nothing in the engine may be written for UNSEEN: payroll and price lists have no guide on
+purpose, to see how Ask does on a kind of document nobody prepared it for.
+"""
+
+BANK = [["Date", "Description", "Money out", "Money in", "Balance"],
+        ["01 Mar 2025", "Opening balance", "", "", "1,000.00"],
+        ["03 Mar 2025", "Tesco groceries", "45.20", "", "954.80"],
+        ["05 Mar 2025", "Salary ACME Ltd", "", "2,500.00", "3,454.80"],
+        ["09 Mar 2025", "Rent", "900.00", "", "2,554.80"],
+        ["14 Mar 2025", "Tesco groceries", "61.30", "", "2,493.50"],
+        ["20 Mar 2025", "Electricity bill", "80.00", "", "2,413.50"],
+        ["31 Mar 2025", "Closing balance", "", "", "2,413.50"]]
+
+SIGNED = [["Date", "Details", "Amount", "Balance"],
+          ["28/01/2025", "Card payment Netflix", "-15.99", "484.01"],
+          ["30/01/2025", "Transfer from J Smith", "200.00", "684.01"],
+          ["02/02/2025", "ATM withdrawal", "-60.00", "624.01"],
+          ["11/02/2025", "Card payment Uber", "-23.50", "600.51"],
+          ["19/02/2025", "Card payment Uber", "-18.20", "582.31"],
+          ["28/02/2025", "Card payment Netflix", "-15.99", "566.32"]]
+
+ORDER = [["Item", "Qty", "Unit price", "Amount"],
+         ["Office chair", "6", "120.00", "720.00"],
+         ["Desk lamp", "8", "22.50", "180.00"],
+         ["Standing desk", "2", "410.00", "820.00"],
+         ["Total", "", "", "1,720.00"]]
+
+RECORD_TUNE = [
+    (BANK, "What was the closing balance?", "2,413.50"),
+    (BANK, "What was the opening balance?", "1,000.00"),
+    (BANK, "How much was the rent?", "900.00"),
+    (BANK, "How much did I spend on groceries?", "106.50"),
+    (BANK, "What was my biggest payment?", "900.00"),
+    (BANK, "How much money came in?", "2,500.00"),
+    (BANK, "What was the balance on 9 March?", "2,554.80"),
+    (BANK, "What was the balance on 12 March 2025?", "2,554.80"),
+    (BANK, "How much did I spend in total?", "1,086.50"),
+    (BANK, "When was my salary paid?", "05 Mar 2025"),
+    (BANK, "How many times did I go to Tesco?", "2"),
+    (BANK, "How much did I spend between 1 and 10 March?", "945.20"),
+    (BANK, "How much did I spend after 10 March?", "141.30"),
+    (BANK, "How many payments were over 70?", "2"),
+    (BANK, "What was the average grocery shop?", "53.25"),
+    (BANK, "What is my current balance?", "2,413.50"),
+    (BANK, "How much did I spend on food?", "106.50"),
+    (BANK, "How much did I spend on petrol?", None),
+    (BANK, "How much did I spend in April?", None),
+    (BANK, "What is my credit limit?", None),
+    (BANK, "What was net profit in 2025?", None),
+    (SIGNED, "How much did I spend on Uber?", "41.70"),
+    (SIGNED, "How much did I spend in February?", "117.69"),
+    (SIGNED, "How much did J Smith send me?", "200.00"),
+    (SIGNED, "What was the largest payment?", "60.00"),
+    (SIGNED, "When did I last pay Netflix?", "28/02/2025"),
+    (SIGNED, "How much came in?", "200.00"),
+    (SIGNED, "How many Netflix payments are there?", "2"),
+    (SIGNED, "What was the lowest balance?", "484.01"),
+    (SIGNED, "How much did I spend on Spotify?", None),
+    (ORDER, "How many office chairs were ordered?", "6"),
+    (ORDER, "What is the price of a desk lamp?", "22.50"),
+    (ORDER, "How much did the standing desks cost in total?", "820.00"),
+    (ORDER, "What is the total?", "1,720.00"),
+    (ORDER, "Which item is the most expensive?", "410.00"),
+    (ORDER, "What is the cheapest item?", "22.50"),
+    (ORDER, "How many items were ordered altogether?", "16"),
+    (ORDER, "What was the discount?", None),
+    (ORDER, "How much was the sofa?", None),
+]
+
+BANK2 = [["Txn Date", "Particulars", "Withdrawals", "Deposits", "Closing Balance"],
+         ["2025-06-02", "UPI Swiggy", "420.00", "", "18,580.00"],
+         ["2025-06-04", "NEFT Infosys salary", "", "65,000.00", "83,580.00"],
+         ["2025-06-05", "House rent", "22,000.00", "", "61,580.00"],
+         ["2025-06-11", "UPI Swiggy", "310.00", "", "61,270.00"],
+         ["2025-06-15", "Interest credit", "", "145.00", "61,415.00"],
+         ["2025-06-21", "Mobile recharge", "299.00", "", "61,116.00"],
+         ["2025-07-05", "House rent", "22,000.00", "", "39,116.00"]]
+
+BILL = [["Description", "Quantity", "Rate", "Total"],
+        ["Website design", "1", "1,500.00", "1,500.00"],
+        ["Hosting (months)", "12", "20.00", "240.00"],
+        ["Support hours", "10", "45.00", "450.00"],
+        ["Subtotal", "", "", "2,190.00"],
+        ["Tax", "", "", "219.00"],
+        ["Total due", "", "", "2,409.00"]]
+
+RECORD_FINAL = [
+    (BANK2, "How much did I spend on Swiggy?", "730.00"),
+    (BANK2, "How much rent did I pay?", "44,000.00"),
+    (BANK2, "What was my salary?", "65,000.00"),
+    (BANK2, "How much was deposited?", "65,145.00"),
+    (BANK2, "What was withdrawn in June?", "23,029.00"),
+    (BANK2, "When did I recharge my mobile?", "2025-06-21"),
+    (BANK2, "What was the balance on 5 June?", "61,580.00"),
+    (BANK2, "How much money do I have left?", "39,116.00"),
+    (BANK2, "What was the smallest withdrawal?", "299.00"),
+    (BANK2, "How many times did I order from Swiggy?", "2"),
+    (BANK2, "How much interest did I get?", "145.00"),
+    (BANK2, "How much did I spend before 10 June?", "22,420.00"),
+    (BANK2, "What was the highest balance?", "83,580.00"),
+    (BANK2, "How many withdrawals were more than 300?", "4"),
+    (BANK2, "How much did I spend on Zomato?", None),
+    (BANK2, "How much did I spend in August?", None),
+    (BANK2, "What is the overdraft fee?", None),
+    (BANK2, "What was the gross margin?", None),
+    (BILL, "How many hours of support?", "10"),
+    (BILL, "What is the hosting rate?", "20.00"),
+    (BILL, "How much is the website design?", "1,500.00"),
+    (BILL, "What is the total due?", "2,409.00"),
+    (BILL, "How much tax is there?", "219.00"),
+    (BILL, "What was the most expensive line?", "1,500.00"),
+    (BILL, "How much was shipping?", None),
+    (BILL, "When is the payment due?", None),
+]
+
+PAYROLL = [["Employee", "Department", "Hours", "Pay rate", "Gross pay"],
+           ["Asha Rao", "Sales", "160", "25.00", "4,000.00"],
+           ["Ben Cole", "Support", "120", "18.00", "2,160.00"],
+           ["Chen Li", "Sales", "150", "24.00", "3,600.00"],
+           ["Dana Fox", "Engineering", "170", "40.00", "6,800.00"]]
+
+PRICES = [["SKU", "Product", "Category", "Price", "In stock"],
+          ["A-101", "Steel bottle", "Kitchen", "14.99", "40"],
+          ["A-102", "Lunch box", "Kitchen", "9.50", "0"],
+          ["B-201", "Yoga mat", "Fitness", "24.00", "15"],
+          ["B-202", "Skipping rope", "Fitness", "6.75", "62"],
+          ["C-301", "Desk plant", "Home", "12.25", "8"]]
+
+RECORD_UNSEEN = [
+    (PAYROLL, "How many hours did Ben Cole work?", "120"),
+    (PAYROLL, "What is Dana Fox's gross pay?", "6,800.00"),
+    (PAYROLL, "What is the total gross pay?", "16,560.00"),
+    (PAYROLL, "Who has the highest pay rate?", "40.00"),
+    (PAYROLL, "How many employees are there?", "4"),
+    (PAYROLL, "How many hours did Sales work?", "310"),
+    (PAYROLL, "What is the average gross pay?", "4,140.00"),
+    (PAYROLL, "How many people work in Sales?", "2"),
+    (PAYROLL, "What is Maria's gross pay?", None),
+    (PAYROLL, "How much tax did Asha pay?", None),
+    (PRICES, "How much is the yoga mat?", "24.00"),
+    (PRICES, "What is the cheapest product?", "6.75"),
+    (PRICES, "How many lunch boxes are in stock?", "0"),
+    (PRICES, "How many products are there?", "5"),
+    (PRICES, "What is the most expensive kitchen product?", "14.99"),
+    (PRICES, "How many products cost more than 10?", "3"),
+    (PRICES, "What is the average price?", "13.50"),
+    (PRICES, "How much is SKU C-301?", "12.25"),
+    (PRICES, "How much is the tent?", None),
+    (PRICES, "What is the delivery cost?", None),
+]

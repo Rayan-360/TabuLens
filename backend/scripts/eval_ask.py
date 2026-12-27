@@ -30,6 +30,7 @@ from difflib import SequenceMatcher
 from eval_fintabnet import DEFAULT_DATA, PROJECT, load_gt  # also sets sys.path
 
 from ask_questions import GUARD_FINAL, GUARD_TUNE, NATURAL_FINAL, NATURAL_TUNE
+from record_questions import RECORD_FINAL, RECORD_TUNE, RECORD_UNSEEN
 
 from app.core import analytics, ask, search, table_reasoner
 
@@ -207,6 +208,33 @@ def removed_rows(final: bool) -> list[tuple[str, list, list[dict]]]:
     return out
 
 
+def run_records(name: str, questions: list, show: bool, extra: list[dict] = ()) -> dict:
+    """extra: other saved documents, to see that they don't get in the way."""
+    grades, mistakes, times = Counter(), [], []
+    for i, (cells, q, want) in enumerate(questions):
+        tables = [search._table("list.pdf", {"kind": "generic", "cells": cells}), *extra]
+        t0 = time.perf_counter()
+        r = ask.answer(q, lambda: tables)
+        times.append(time.perf_counter() - t0)
+        lines = r["brief"]["lines"] if r["brief"] else []
+        got = (r["calculation"]["value"] if r["calculation"] else lines[0]["value"] if len(lines) == 1 else
+               r["answers"][0]["value"] if len(r["answers"]) == 1 else "several" if r["answers"] else None)
+        num = lambda x: abs(table_reasoner._num(x)) if x and table_reasoner._num(x) is not None else x
+        ok = got is None if want is None else num(got) == num(want)
+        kind = "right" if ok else "nothing found" if got is None else "WRONG shown"
+        grades[("answer" if want else "no answer", kind if got is None or r["state"] != "possible" else kind + ", marked possible")] += 1
+        if not ok:
+            mistakes.append((q, "want " + str(want), "got " + str(got), r["state"], r["message"][:80]))
+    n = sum(w is not None for *_, w in questions)
+    count = lambda a: sum(v for (k, g), v in grades.items() if k == a and g.startswith("right"))
+    out = {"right_when_there_is_an_answer": f"{count('answer')}/{n}", "right_when_there_is_none": f"{count('no answer')}/{len(questions) - n}",
+           "grades": {" / ".join(k): v for k, v in grades.items()}, "median_seconds": round(statistics.median(times), 2)}
+    if show:
+        out["mistakes"] = mistakes
+    print(f"\n===== {name}\n" + json.dumps(out, indent=1, ensure_ascii=False))
+    return out
+
+
 def run_guards(questions: list, tables: list[dict], show: bool) -> dict:
     good, total, mistakes = Counter(), Counter(), []
     for kind, q, allowed in questions:
@@ -339,7 +367,7 @@ def save(which: str, out: dict) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--set", choices=["tune", "final", "calc-tune", "calc-final", "natural-tune", "natural-final", "guard-tune", "guard-final"], default="tune")
+    ap.add_argument("--set", choices=["tune", "final", "calc-tune", "calc-final", "natural-tune", "natural-final", "guard-tune", "guard-final", "record-tune", "record-final"], default="tune")
     ap.add_argument("--real", type=int, default=0, help="also ask about this many real dev tables")
     args = ap.parse_args()
     tables = sample_tables()
@@ -347,6 +375,17 @@ def main() -> None:
         ask.topic_ollama("warm up")
         tune = args.set == "natural-tune"
         out = {"model": ask.model_name(), args.set: run_natural(args.set, NATURAL_TUNE if tune else NATURAL_FINAL, tables[:2], tune)}
+        return save(args.set, out)
+    if args.set.startswith("record"):
+        ask.topic_ollama("warm up")
+        out = {"model": ask.model_name()}
+        if args.set == "record-tune":
+            out["record-tune"] = run_records("lists, practice", RECORD_TUNE, True)
+            out["with_a_report_saved_too"] = run_records("lists, with a company report saved too", 
+                [x for x in RECORD_TUNE if "net profit" not in x[1]], True, tables[:2])      # the report does answer that one
+        else:
+            out["record-final"] = run_records("lists, kept back", RECORD_FINAL, False)
+            out["record-unseen"] = run_records("kinds of document without a guide", RECORD_UNSEEN, False)
         return save(args.set, out)
     if args.set.startswith("guard"):
         ask.topic_ollama("warm up")

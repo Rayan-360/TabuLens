@@ -7,8 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl } from "@/lib/api";
 import {
   LINE_FIELDS, TOTAL_FIELDS, cellLabel, coverageText, factsOf, findings, isShaded, pageMarks, signOffText, tableState,
-  type CellState, type Mark, type Problem, type TableState,
-} from "@/lib/status";
+  type CellState, type Mark, type Problem, type TableState, rowLabel } from "@/lib/status";
 import type { Doc, Item } from "@/lib/types";
 import { ConfirmDialog, Icon, type IconName } from "./components";
 
@@ -62,7 +61,7 @@ export function gridOf(item: Item, s: TableState): Grid {
     if (!kind && row.every((x) => !x.trim())) return;
     rows.push({
       id: String(r), kind: kind === "total" ? "total" : kind === "section" ? "section" : "detail",
-      label: row[label_col] || "", keys: numeric_cols.map((c) => (s.cells.has(`${r}:${c}`) ? `${r}:${c}` : null)),
+      label: rowLabel(row, layout), keys: numeric_cols.map((c) => (s.cells.has(`${r}:${c}`) ? `${r}:${c}` : null)),
     });
   });
   return { head, rows, columns: numeric_cols.length };

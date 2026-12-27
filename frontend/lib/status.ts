@@ -109,7 +109,7 @@ function genericState(item: Item): TableState {
       const row = table.cells[Number(r)];
       if (!row) continue;
       for (const c of layout.numeric_cols) {
-        const label = tidy(row[layout.label_col] || "") || `Row ${Number(r) + 1}`;
+        const label = tidy(rowLabel(row, layout)) || `Row ${Number(r) + 1}`;
         const column = tidy(heads.map((h) => h[c] || "").join(" ")) || `column ${c + 1}`;
         cells.set(`${r}:${c}`, blank(`${r}:${c}`, `${label} · ${column}`, (row[c] || "").trim()));
       }
@@ -248,6 +248,14 @@ export function pageMarks(item: Item, s: TableState, selected: string | null): M
 export function isShaded(s: TableState, key: string | null): boolean {
   const cell = key ? s.cells.get(key) : undefined;
   return s.coverage !== null && cell !== undefined && !cell.covered && isNumber(cell.value);
+}
+
+/** A row's name. In a list the first column is often a date, which needs the description beside it. */
+export function rowLabel(row: string[], layout: { label_col: number; numeric_cols: number[] }): string {
+  const own = row[layout.label_col] || "";
+  if (!/^\s*(\d{1,2}[\s/.-]*([a-z]{3,9}|\d{1,2})[\s,/.-]*(\d{2,4})?|\d{4}-\d\d-\d\d)\s*$/i.test(own)) return own;
+  const rest = row.filter((x, i) => i !== layout.label_col && !layout.numeric_cols.includes(i) && /[a-z]/i.test(x));
+  return [own.trim(), ...rest.map((x) => x.trim())].join(" · ");
 }
 
 /* ---------- words ---------- */

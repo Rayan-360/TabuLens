@@ -24,6 +24,7 @@ const TITLE: Record<AskResult["state"], string> = {
   model_unavailable: "Can’t answer that right now",
 };
 
+const STATEMENT_STARTERS = ["Give me a summary", "How much did I spend in total?", "What was my biggest payment?", "What is my current balance?"];
 const STARTERS = ["Give me a summary", "What was the growth from last year?", "What are the biggest expenses?", "Is the company profitable?"];
 
 const idOf = (f: Fact) => `${f.table_id}:${f.key}`;
@@ -74,6 +75,40 @@ function Origin({ fact }: { fact: Fact }) {
   if (error) return <div className="origin"><p className="alert fail" role="alert"><Icon name="alert" /> The source couldn’t be opened. {error}</p></div>;
   if (!doc) return <div className="origin"><Skeleton rows={6} /></div>;
   const cell = view?.s.cells.get(fact.key);
+  // A list (a bank statement, an order) needs its whole row: the date alone doesn't say what a payment was.
+  const [r, c] = fact.key.split(":").map(Number);
+  const raw = item?.table.kind === "generic" ? item.table.cells : null;
+  if (item && raw && fact.list && raw[r]?.[c] !== undefined && same(raw[r][c].trim(), fact.value)) {
+    const from = item.validation.layout?.header_rows ?? 0;
+    const side = (j: number) => (raw.slice(from).some((x) => /^[-(]?[\d.,]+\)?$/.test((x[j] ?? "").trim())) ? "n" : "l");
+    return (
+      <div className="origin">
+        <section className="slice" aria-label="Where this number is in the table">
+          <header><h2>In the table</h2>{open}</header>
+          <div className="scroll">
+            <table className="grid">
+              <thead><tr>{(raw[from - 1] ?? []).map((h, i) => <th key={i} scope="col" className={side(i)}>{h}</th>)}</tr></thead>
+              <tbody>
+                {raw.slice(Math.max(from, r - 1), r + 2).map((cells, i) => {
+                  const here = Math.max(from, r - 1) + i === r;
+                  return (
+                    <tr key={i} className={`detail${here ? " here" : ""}`}>
+                      {cells.map((text, j) => (
+                        <td key={j} ref={here && j === c ? pick : undefined} className={`${side(j)}${here && j === c ? " pick" : ""}`}>
+                          <span className="v">{text || "–"}</span>{here && j === c && <span className="sr"> (the number found)</span>}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <SourcePane key={item.id} item={item} image={doc.page_images[String(item.page)]} name={doc.name} marks={[]} />
+      </div>
+    );
+  }
   if (!item || !view || view.at < 0 || !cell || !same(cell.value, fact.value)) {
     // The table was edited after the question was asked. Never show the old number beside the new row.
     return <div className="origin"><p className="alert warn"><Icon name="alert" /> This table has changed. Ask again to get the latest number.</p>{open}</div>;
@@ -113,13 +148,15 @@ interface Suggestion { label: string; column: string; years: number }
 /** Questions made from rows that are really in the saved tables, so each has something to find. */
 function useSuggestions(docs: DocSummary[], documentId: string) {
   const [list, setList] = useState<Suggestion[]>([]);
+  const [statement, setStatement] = useState(false);       // the newest document is a bank statement
   const ids = (documentId ? [documentId] : docs.slice(0, 5).map((d) => d.id)).join(",");
   useEffect(() => {
     let outdated = false;
-    setList([]);
+    setList([]); setStatement(false);
     if (!ids) return;
     Promise.all(ids.split(",").map((id) => getDocument(id).catch(() => null))).then((found) => {
       if (outdated) return;
+      setStatement(!!found[0]?.items.some((i) => i.table.kind === "generic" && /\bdate\b.*\bbalance\b/i.test((i.table.cells[0] ?? []).join(" "))));
       const perDoc = found.map((d) => (d?.items ?? []).flatMap((item) => {
         const layout = item.validation.layout;
         if (item.table.kind !== "generic" || !layout) return [];
@@ -145,7 +182,7 @@ function useSuggestions(docs: DocSummary[], documentId: string) {
     });
     return () => { outdated = true; };
   }, [ids]);
-  return list;
+  return { suggestions: list, statement };
 }
 
 /** `documentId` limits the search to one document; "" searches all of them. */
@@ -161,7 +198,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
   const input = useRef<HTMLInputElement>(null);
   const known = docs.some((d) => d.id === documentId);
   const scope = known ? documentId : "";
-  const suggestions = useSuggestions(docs, scope);
+  const { suggestions, statement } = useSuggestions(docs, scope);
   const busy = asked !== null && !data && !error;
 
   // Another document means the old answer no longer applies, even one still on its way.
@@ -242,7 +279,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
 
       {asked === null && (
         <section className="starters" aria-label="Questions to start with">
-          {STARTERS.map((q) => <button key={q} type="button" onClick={() => ask(q)}>{q}</button>)}
+          {(statement ? STATEMENT_STARTERS : STARTERS).map((q) => <button key={q} type="button" onClick={() => ask(q)}>{q}</button>)}
         </section>
       )}
 
@@ -280,7 +317,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
                 <div className="worked">
                   <strong className="num">{data.calculation.value}</strong>
                   <p>{data.calculation.text}</p>
-                  <p className="working">Working: <span className="num">{data.calculation.formula}</span></p>
+                  {data.calculation.formula && <p className="working">Working: <span className="num">{data.calculation.formula}</span></p>}
                   {data.calculation.note && <p className="quiet">{data.calculation.note}</p>}
                 </div>
               )}

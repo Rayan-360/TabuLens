@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from difflib import get_close_matches
+from typing import Callable
 
 from app.core.analytics import period_columns
 from app.core.table_reasoner import HEADER_WORDS, analyse
@@ -51,13 +52,8 @@ _SYNONYMS = [
 
 # ---------------------------------------------------------------- tables -> rows
 
-def _generic_rows(item: dict) -> list[dict]:
-    cells = item["table"]["cells"]
-    layout = analyse(cells)
-    years = {c: y for y, c in period_columns(layout, cells)}      # empty unless the columns are clearly years
-    printed = {(m.group(1) or "thousand").lower() + "s"
-               for r in cells[:layout.header_rows] for m in _UNIT.finditer(" ".join(r))}
-    unit = printed.pop() if len(printed) == 1 else ""              # as printed in the headings, if it is
+def statuses(item: dict, layout) -> Callable[[int, int], str]:
+    """status(row, column) for every cell of a generic table."""
     checks = item["validation"].get("checks", [])
     failed_cols = {c["col"] for c in checks if not c["ok"]} | {i.get("col") for i in item["validation"]["issues"]}
     covered = {(r, c["col"]) for c in checks if c["ok"] for r in [c["row"], *c.get("inputs", [])]}
@@ -71,6 +67,17 @@ def _generic_rows(item: dict) -> list[dict]:
         if c in failed_cols or (r, c) in doubtful:
             return "needs_review"
         return "checked" if (r, c) in covered else "unchecked"
+    return status
+
+
+def _generic_rows(item: dict) -> list[dict]:
+    cells = item["table"]["cells"]
+    layout = analyse(cells)
+    years = {c: y for y, c in period_columns(layout, cells)}      # empty unless the columns are clearly years
+    printed = {(m.group(1) or "thousand").lower() + "s"
+               for r in cells[:layout.header_rows] for m in _UNIT.finditer(" ".join(r))}
+    unit = printed.pop() if len(printed) == 1 else ""              # as printed in the headings, if it is
+    status = statuses(item, layout)
 
     # A first section heading directly under the column names ("Current assets") is
     # counted as a header row by the layout: pick it up from there.

@@ -199,6 +199,7 @@ export interface Fact {
   page: number;
   year: number | null;
   unit: string;                 // as printed in the headings ("millions"), or ""
+  list?: boolean;               // from a list, such as a bank statement: show its whole row
 }
 
 /** A sum worked out by the backend from saved numbers, with its working. */

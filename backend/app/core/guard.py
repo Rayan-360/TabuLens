@@ -96,6 +96,10 @@ def particular(question: str) -> list[str]:
 _LOOK_UP = re.compile(r"^\s*(what|how much|how many)\s+(was|were|is|are)\s+(?!(the )?(biggest|largest|highest|main|key|most))", re.I)
 
 
+# "How much did we spend on groceries?" names one thing too, unlike "What do they spend the most on?".
+_SPENT_ON = re.compile(r"^\s*how much\b.*\b(spen[dt]|spending|pay|paid|cost)\b.*\b(on|for)\s+(?!(20|19)\d\d|(the )?(year|quarter|period))\w+", re.I)
+
+
 def in_rows(words: list[str], tables: list[dict]) -> bool:
     """Is one of these words, or another form of it ("administration"), in the name of a saved row?"""
     have = {w for r in search.rows_of(tables) for w in search._words(r["label"])}
@@ -104,13 +108,15 @@ def in_rows(words: list[str], tables: list[dict]) -> bool:
 
 def looks_up(question: str) -> bool:
     """"What was X in 2025?" asks for one line, never for a general topic."""
-    return bool(_LOOK_UP.search(question))
+    return bool(_LOOK_UP.search(question) or _SPENT_ON.search(question))
 
 
 def _self_check() -> None:
     row = lambda label, *columns, section="": {"label": label, "section": section, "values": [{"column": c} for c in columns or ("2025",)]}
     for q in ("Should I invest in this company?", "Is it a good time to buy?", "Is this worth buying?", "Would you recommend buying it?"):
         assert asks_advice(q), q
+    assert looks_up("How much did we spend on groceries?") and not looks_up("What do they spend the most on?")
+    assert not looks_up("How much did they spend?")
     for q in ("What should revenue be compared with?", "How much did they sell?", "What were investments in 2025?", "Did they buy back shares?"):
         assert not asks_advice(q), q
     assert different_kind("profit before tax", row("Gross profit")) and not different_kind("profit before tax", row("Income before income taxes"))
