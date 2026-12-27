@@ -101,7 +101,7 @@ def main() -> None:
 
     # Questions: the model is replaced here, so this checks everything around it.
     real = api.ask.answer
-    api.ask.answer = partial(real, choose=lambda q, options: [0], confirm=lambda q, row: True)
+    api.ask.answer = partial(real, choose=lambda q, options: [0], confirm=lambda q, row: True, sort=lambda q: "one_number")
     try:
         r = code(c.post("/ask", json={"question": "unit price of the monitor arm in the invoice"}), 200).json()
         assert r["state"] == "answered" and r["answers"][0]["document"] == "invoice.png", r

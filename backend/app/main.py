@@ -8,7 +8,7 @@ DELETE /documents/{id}            permanently delete it, its tables and its corr
 POST   /tables/{id}/corrections   {"version", "key", "value"}: correct one cell and re-check
 PUT    /tables/{id}/reviewed      {"version", "reviewed"}: sign off, or undo it
 GET    /documents/{id}/overview    key figures, facts and warnings together; ?compare_with={id} (see overview.py)
-POST   /ask                       {"question", "document_id"?}: find saved numbers that answer it (see ask.py)
+POST   /ask                       {"question", "document_id"?, "previous"?}: find saved numbers that answer it (see ask.py)
 
 A document is {"id", "name", "created_at", "pages_total", "pages_read", "page_images", "items"};
 an item is    {"id", "version", "page", "table", "validation", "review", "analytics",
@@ -216,9 +216,10 @@ def set_reviewed(table_id: str, body: ReviewedIn):
 class AskIn(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     document_id: str | None = Field(default=None, max_length=64)
+    previous: str = Field(default="", max_length=500)          # so "and in 2024?" can be understood
 
 
 @app.post("/ask")
 def ask_question(body: AskIn):
     """The local model only chooses rows; every number is copied from the saved tables."""
-    return ask.answer(body.question, partial(store.all_tables, body.document_id))
+    return ask.answer(body.question, partial(store.all_tables, body.document_id), previous=body.previous)

@@ -191,7 +191,7 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
     return (
       <div className="evidence idle">
         {messages}
-        <p>Select a number to see its evidence{item.reviewed ? "." : " or correct it."}</p>
+        <p>Select a number to see how it was checked{item.reviewed ? "." : " or to correct it."}</p>
       </div>
     );
   }
@@ -235,19 +235,18 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
         {cell.original !== null && <p><Icon name="pencil" /> Corrected. It was first read as <b className="num">{cell.original || "nothing"}</b>.</p>}
         {cell.proofs.map((p, i) => (
           <div key={i} className="proof">
-            <p><Icon name="sum" /> Passing check: {p.rule}.</p>
-            {p.uses ? <ul>{p.uses.map(link)}</ul> : <p className="quiet">The numbers this check used aren’t recorded.</p>}
+            <p><Icon name="sum" /> Adds up: {p.rule}.</p>
+            {p.uses && <ul>{p.uses.map(link)}</ul>}
           </div>
         ))}
         {cell.usedBy.map((u, i) => (
-          <p key={i}><Icon name="sum" /> {u.key === cell.key ? <>Part of a passing check: {u.rule}.</> : (
-            <>Used in a passing check of <button type="button" className="text-btn" onClick={() => onSelect(u.key)}>{s.cells.get(u.key)?.where}</button>.</>
+          <p key={i}><Icon name="sum" /> {u.key === cell.key ? <>Adds up: {u.rule}.</> : (
+            <>Adds up with <button type="button" className="text-btn" onClick={() => onSelect(u.key)}>{s.cells.get(u.key)?.where}</button>.</>
           )}</p>
         ))}
-        {isShaded(s, cell.key) && <p>Not recorded in a passing check. Compare it with the source.</p>}
-        {item.table.source === "pdf-text" ? <p className="quiet">Read from the PDF’s own text.</p>
-          : cell.original === null && cell.low === null && g !== undefined && cell.value &&
-            <p className="quiet">Read from the image with {Math.round(g * 100)}% reading confidence. That isn’t proof it’s correct.</p>}
+        {isShaded(s, cell.key) && <p>Not checked. Compare it with the source.</p>}
+        {item.table.source !== "pdf-text" && cell.original === null && cell.low === null && g !== undefined && cell.value &&
+          <p className="quiet">Reading confidence: {Math.round(g * 100)}%</p>}
       </div>
       {item.reviewed
         ? <p className="quiet"><Icon name="lock" /> Locked. Undo the sign-off to change this number.</p>
@@ -382,7 +381,7 @@ function Insights({ item, s }: { item: Item; s: TableState }) {
     if (x.provisional) return "Provisional: this table or its numbers need checking first";
     if (!x.inputs.length) return "";
     return x.inputs.every((k) => s.cells.get(`${k.row}:${k.col}`)?.covered)
-      ? "Uses numbers in passing checks" : "Uses numbers not recorded in a passing check";
+      ? "" : "Uses numbers that aren’t checked";
   };
   return (
     <details className="more">
@@ -490,7 +489,7 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
               {/* The line above already says when no checks could be run. */}
               {saving ? "Updating the results…" : coverageText({ ...s, checksRun: true })}
             </p>
-            {s.checksRun && <p className="quiet">Small rounding differences are allowed. Passing doesn’t prove the numbers match the source.</p>}
+            {s.checksRun && <p className="quiet">A misread number can still pass. Compare important ones with the source.</p>}
           </>
         )}
       </section>
@@ -511,7 +510,7 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
           <DataTable item={item} s={s} selected={cell ? selected : null} tableRef={tableRef}
             onSelect={(key, again) => { setSelected(key); if (again) inputRef.current?.focus(); }} />
           <p className="key">
-            {shaded && <><i className="swatch" aria-hidden="true" /> Shaded: not recorded in a passing check.</>}
+            {shaded && <><i className="swatch" aria-hidden="true" /> Shaded: not checked.</>}
           </p>
           <Evidence item={item} s={s} cell={cell} saving={saving || stale} notice={notice} error={error}
             onSelect={open} onSave={save} onClose={close} inputRef={inputRef} />
@@ -535,8 +534,8 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
             <li><Icon name="eye" className="warn" /> This number was hard to read.</li>
             <li><Icon name="spike" className="warn" /> Unusual, but possibly correct.</li>
             <li><Icon name="pencil" /> Corrected by a person.</li>
-            <li><i className="swatch" aria-hidden="true" /> Not recorded in a passing check.</li>
-            <li><Icon name="sum" /> Select a total that passed to highlight the numbers it used, when they’re recorded.</li>
+            <li><i className="swatch" aria-hidden="true" /> Not checked.</li>
+            <li><Icon name="sum" /> Select a total to highlight the numbers it adds up.</li>
           </ul>
         </details>
         <details className="more">
@@ -563,7 +562,7 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
             {facts.corrections > 0 && <li>{facts.corrections === 1 ? "1 number was" : `${facts.corrections} numbers were`} corrected.</li>}
           </ul>
           <p>Compare every value with the source{shaded ? ", including the shaded ones" : ""}. Check that no rows are missing and that the headings and units match too.</p>
-          <p>Signing off records your decision. It doesn’t prove the table is correct. It locks the table until you undo it.</p>
+          <p>Signing off locks the table until you undo it.</p>
         </ConfirmDialog>
       )}
     </div>

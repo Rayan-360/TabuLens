@@ -256,7 +256,7 @@ export function coverageText(s: Pick<TableState, "coverage" | "checksRun">): str
   if (!s.coverage) return "Passing-check count unavailable.";
   const { covered, total } = s.coverage;
   if (!total) return "No numbers were read.";
-  const count = `${covered} of ${total} extracted numbers ${covered === 1 ? "is" : "are"} in passing checks.`;
+  const count = `${covered} of ${total} numbers checked.`;
   return s.checksRun ? count : `No checks could be run. ${count}`;
 }
 
@@ -290,7 +290,7 @@ export function changeText(before: TableState, after: TableState): string {
   const fails = (n: number) => (n === 0 ? "no checks fail" : n === 1 ? "1 check fails" : `${n} checks fail`);
   const parts = [before.failed === after.failed ? `Still, ${fails(after.failed)}.` : `Before, ${fails(before.failed)}. Now, ${fails(after.failed)}.`];
   if (before.coverage && after.coverage && before.coverage.covered !== after.coverage.covered) {
-    parts.push(`Numbers in passing checks: ${before.coverage.covered} before, ${after.coverage.covered} now.`);
+    parts.push(`Numbers checked: ${before.coverage.covered} before, ${after.coverage.covered} now.`);
   }
   // Checks are worked out from the numbers, so an edit can make a failing check disappear
   // without passing. Never let that read as a fix.
@@ -312,6 +312,6 @@ export function cellLabel(c: CellState): string {
     c.low !== null ? "hard to read" : "",
     c.unusual.length ? "unusual value" : "",
     c.original !== null ? `corrected from ${c.original || "nothing"}` : "",
-    c.value ? (c.covered ? "in a passing check" : "not recorded in a passing check") : "",
+    c.value ? (c.covered ? "checked" : "not checked") : "",
   ].filter(Boolean).join(", ");
 }

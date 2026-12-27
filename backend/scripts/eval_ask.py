@@ -29,6 +29,8 @@ from difflib import SequenceMatcher
 
 from eval_fintabnet import DEFAULT_DATA, PROJECT, load_gt  # also sets sys.path
 
+from ask_questions import NATURAL_FINAL, NATURAL_TUNE
+
 from app.core import analytics, ask, search, table_reasoner
 
 Y25, Y24, F25, F24 = "2025", "2024", "FY2025", "FY2024"
@@ -233,7 +235,8 @@ def run_calculations(name: str, questions: list, tables: list[dict], show: bool)
         t0 = time.perf_counter()
         r = ask.answer(q, lambda: tables)
         times.append(time.perf_counter() - t0)
-        got = r["calculation"] and r["calculation"]["value"]
+        lines = r["brief"]["lines"] if r["brief"] else []
+        got = r["calculation"]["value"] if r["calculation"] else lines[0]["value"] if len(lines) == 1 else None
         right["with an answer" if want else "without one"] += got == want and (want is not None or not r["answers"])
         if got is not None and got != want:
             wrong_shown[r["state"]] += 1
@@ -250,6 +253,33 @@ def run_calculations(name: str, questions: list, tables: list[dict], show: bool)
     return out
 
 
+def run_natural(name: str, questions: list, tables: list[dict], show: bool) -> dict:
+    grades, times, mistakes = Counter(), [], []
+    for q, want, only in questions:
+        turns = (q,) if isinstance(q, str) else q
+        t0, previous = time.perf_counter(), ""
+        for turn in turns:
+            r = ask.answer(turn, lambda: tables, previous=previous)
+            previous = r["question"]
+        times.append(time.perf_counter() - t0)
+        got = {a["label"] for a in r["answers"]}
+        if want:
+            g = "nothing found" if not got else "right" if set(want) <= got and (not only or got == set(want)) else "other numbers shown"
+        else:
+            g = "right: said not found" if not got else "number shown for a question without an answer"
+        grades[g + ("" if r["state"] != "possible" else " (marked possible)")] += 1
+        if not g.startswith("right"):
+            mistakes.append((turns, g, r["state"], r["message"][:80], sorted(got)[:6]))
+    n = sum(bool(w) for _, w, _ in questions)
+    out = {"questions": len(questions), "right_when_there_is_an_answer": f"{sum(v for k, v in grades.items() if k in ('right', 'right (marked possible)'))}/{n}",
+           "right_when_there_is_none": f"{grades['right: said not found']}/{len(questions) - n}",
+           "grades": dict(grades), "median_seconds": round(statistics.median(times), 2)}
+    if show:
+        out["mistakes"] = mistakes
+    print(f"\n===== {name}\n" + json.dumps(out, indent=1, ensure_ascii=False))
+    return out
+
+
 def save(which: str, out: dict) -> None:
     path = PROJECT / "results" / "ask"
     path.mkdir(parents=True, exist_ok=True)
@@ -259,10 +289,15 @@ def save(which: str, out: dict) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--set", choices=["tune", "final", "calc-tune", "calc-final"], default="tune")
+    ap.add_argument("--set", choices=["tune", "final", "calc-tune", "calc-final", "natural-tune", "natural-final"], default="tune")
     ap.add_argument("--real", type=int, default=0, help="also ask about this many real dev tables")
     args = ap.parse_args()
     tables = sample_tables()
+    if args.set.startswith("natural"):
+        ask.topic_ollama("warm up")
+        tune = args.set == "natural-tune"
+        out = {"model": ask.model_name(), args.set: run_natural(args.set, NATURAL_TUNE if tune else NATURAL_FINAL, tables[:2], tune)}
+        return save(args.set, out)
     if args.set.startswith("calc"):
         ask.ask_ollama("warm up", ask.choices("", search.rows_of(tables)[:1]))
         tune = args.set == "calc-tune"

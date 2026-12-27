@@ -14,7 +14,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(`${BASE}${path}`, { cache: "no-store", ...init });
   } catch {
-    throw new ApiError("Can’t reach the TabuLens backend. Is it running?", 0);
+    throw new ApiError("Can’t connect to TabuLens.", 0);
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -43,8 +43,8 @@ export const getOverview = (id: string, compareWith: string | null) =>
   call<Overview>(`/documents/${encodeURIComponent(id)}/overview${compareWith ? `?compare_with=${encodeURIComponent(compareWith)}` : ""}`);
 
 /** Find saved numbers that answer a question, in one document or (null) all of them. */
-export const askQuestion = (question: string, documentId: string | null) =>
-  call<AskResult>("/ask", json("POST", { question, document_id: documentId }));
+export const askQuestion = (question: string, documentId: string | null, previous = "") =>
+  call<AskResult>("/ask", json("POST", { question, document_id: documentId, previous }));
 
 /** Correct one cell of the saved table; returns it re-checked. 409 = changed elsewhere. */
 export const correctCell = (item: Item, key: string, value: string) =>

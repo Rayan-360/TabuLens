@@ -11,18 +11,20 @@ import { Icon, Skeleton, transition } from "./components";
 
 // A signed-off number is a person's decision, not proof, so nothing here says "verified".
 const TRUST: Record<Fact["status"], { text: string; tone: string; help: string }> = {
-  reviewed: { text: "Signed off", tone: "", help: "A person signed off this table." },
-  checked: { text: "In a passing check", tone: "", help: "Small rounding differences are allowed. It isn’t proof." },
-  needs_review: { text: "Needs review", tone: "warn", help: "A check fails in this column, or the number is unusual or was hard to read." },
-  unchecked: { text: "Not checked", tone: "unchecked", help: "No passing check is recorded for this number." },
+  reviewed: { text: "Signed off", tone: "", help: "" },
+  checked: { text: "Adds up", tone: "", help: "" },
+  needs_review: { text: "Needs review", tone: "warn", help: "Compare it with the source." },
+  unchecked: { text: "Not checked", tone: "unchecked", help: "Compare it with the source." },
 };
 
 const TITLE: Record<AskResult["state"], string> = {
   answered: "Answer",
   possible: "Possible match, please check",
   not_found: "No clear answer",
-  model_unavailable: "The AI model isn’t available",
+  model_unavailable: "Can’t answer that right now",
 };
+
+const STARTERS = ["Give me a summary", "What was the growth from last year?", "What are the biggest expenses?", "Is the company profitable?"];
 
 const idOf = (f: Fact) => `${f.table_id}:${f.key}`;
 const same = (a: string, b: string) => a === b || Number(a.replace(/,/g, "")) === Number(b.replace(/,/g, ""));
@@ -36,7 +38,7 @@ function FactButton({ f, big, on, onPick }: { f: Fact; big?: boolean; on: boolea
         <strong className="num">{f.value}</strong>
         <span className="what">{f.label} · {f.column}</span>
         <span className="from">{f.section ? `${f.section} · ` : ""}{f.document} · page {f.page}</span>
-        <span className={`trust ${t.tone}`}>{t.tone === "warn" && <Icon name="alert" />}<b>{t.text}</b><span>{t.help}</span></span>
+        <span className={`trust ${t.tone}`}>{t.tone === "warn" && <Icon name="alert" />}<b>{t.text}</b>{t.help && <span>{t.help}</span>}</span>
       </button>
     </li>
   );
@@ -155,6 +157,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
   const [error, setError] = useState<string | null>(null);
   const [earlier, setEarlier] = useState<string[]>([]);
   const request = useRef(0);
+  const previous = useRef("");          // the last question as understood, for "and in 2024?"
   const input = useRef<HTMLInputElement>(null);
   const known = docs.some((d) => d.id === documentId);
   const scope = known ? documentId : "";
@@ -164,6 +167,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
   // Another document means the old answer no longer applies, even one still on its way.
   useEffect(() => {
     request.current++;
+    previous.current = "";
     setAsked(null); setData(null); setPicked(null); setError(null);
   }, [scope]);
 
@@ -178,7 +182,11 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
     // Earlier questions are asked again when chosen, so an old answer is never shown as current.
     setEarlier((list) => [q, ...list.filter((x) => x !== q)].slice(0, 6));
     try {
-      const found = await askQuestion(q, scope || null);
+      const found = await askQuestion(q, scope || null, previous.current);
+      if (mine === request.current) previous.current = found.question;
+      // A follow-up is kept in full, so it still makes sense when asked again on its own.
+      setEarlier((list) => [...new Set(list.map((x) => (x === q ? found.question : x)))]);
+      if (found.state === "model_unavailable") console.warn(found.message);       // the reason, for whoever runs the app
       show(() => { setData(found); setPicked(found.answers[0] ?? null); });
     } catch (err) {
       show(() => setError(err instanceof Error ? err.message : String(err)));
@@ -186,6 +194,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
   }
   function clear() {
     const mine = ++request.current;
+    previous.current = "";
     transition(() => { if (mine !== request.current) return; setQuestion(""); setAsked(null); setData(null); setPicked(null); setError(null); });
     input.current?.focus();
   }
@@ -196,7 +205,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
   // Finding the right row says nothing about whether its number is right.
   const doubtful = data?.answers.some((f) => f.status === "needs_review");
   const warn = data?.state === "possible" || doubtful;
-  const past = earlier.filter((q) => q !== asked);
+  const past = earlier.filter((q) => q !== asked && q !== data?.question);
   function choose(f: Fact) {
     setPicked(f);
     // On a narrow screen the source is below the list, so go to it.
@@ -215,7 +224,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
         <form className="composer" onSubmit={(e) => { e.preventDefault(); ask(question); }}>
           <label className="sr" htmlFor="question">Question</label>
           <input id="question" ref={input} value={question} maxLength={500} placeholder="What were net sales in 2025?"
-            autoComplete="off" aria-describedby="ask-help" onChange={(e) => setQuestion(e.target.value)} />
+            autoComplete="off" onChange={(e) => setQuestion(e.target.value)} />
           <div className="composer-foot">
             <label className="scope"><span>Search</span>
               <select value={scope} onChange={(e) => { window.location.hash = e.target.value ? `#/ask/${e.target.value}` : "#/ask"; }}>
@@ -229,8 +238,13 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
             <button className="btn" disabled={busy || !question.trim()}>{busy ? "Looking…" : "Ask"}</button>
           </div>
         </form>
-        <p id="ask-help" className="quiet">Ask for a number, or how much it changed, its share of another number, its average or its best year. Everything runs on this computer.</p>
       </div>
+
+      {asked === null && (
+        <section className="starters" aria-label="Questions to start with">
+          {STARTERS.map((q) => <button key={q} type="button" onClick={() => ask(q)}>{q}</button>)}
+        </section>
+      )}
 
       {asked === null && suggestions.length > 0 && (
         <section className="suggest" aria-labelledby="suggest-h">
@@ -257,9 +271,11 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
           <div className={`sheet ${data.state}${picked ? "" : " alone"}`}>
             <section className="finding">
               <p className="asked">{asked}</p>
+              {data.question !== asked && <p className="quiet">Understood as: {data.question}</p>}
               <h2 className={warn ? "warn" : ""}>{warn && <Icon name="alert" />}{TITLE[data.state]}</h2>
-              {data.message && <p>{data.message}</p>}
-              {doubtful && <p className="warn">A number below needs review. Compare it with the source before using it.</p>}
+              {data.state === "model_unavailable" ? <p>Try the exact name of a row, such as “Net profit in 2025”.</p>
+                : data.message && <p className={data.brief ? "quiet" : ""}>{data.message}</p>}
+              {doubtful && <p className="warn">Some of these numbers need review. Compare them with the source.</p>}
               {data.calculation && (
                 <div className="worked">
                   <strong className="num">{data.calculation.value}</strong>
@@ -268,12 +284,36 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
                   {data.calculation.note && <p className="quiet">{data.calculation.note}</p>}
                 </div>
               )}
-              {data.answers.length > 0 && (
+              {data.brief && (
+                <div className="brief">
+                  {data.brief.title && <h3>{data.brief.title}</h3>}
+                  <ul>
+                    {data.brief.lines.map((line, i) => {
+                      const from = line.facts[line.facts.length - 1];
+                      return (
+                        <li key={i}>
+                          <button type="button" aria-pressed={!!picked && line.facts.some((f) => idOf(f) === idOf(picked))} onClick={() => choose(from)}>
+                            <strong className="num">{line.value}</strong>
+                            <span>{line.text}</span>
+                            {line.note && <small>{line.note}</small>}
+                            {line.provisional && !data.brief!.lines.every((x) => x.provisional) && <small className="warn"><Icon name="alert" /> Needs review</small>}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {data.brief.note && <p className="quiet">{data.brief.note}</p>}
+                  <details className="more">
+                    <summary>Numbers used <span>{data.answers.length}</span></summary>
+                    <ul className="numbers">{data.answers.map((f) => row(f))}</ul>
+                  </details>
+                </div>
+              )}
+              {!data.brief && data.answers.length > 0 && (
                 <>
                   {data.calculation && <h3>Numbers used</h3>}
                   {/* Only a single answer is set large. With several, none is presented as the one. */}
                   <ul className="numbers">{data.answers.map((f) => row(f, data.answers.length === 1))}</ul>
-                  <p className="quiet">{data.calculation ? "The sum uses fixed formulas, not AI. Its numbers are copied from your saved tables" : "The value is copied from your saved table"}, so check the source for units and make sure it’s the right row.</p>
                 </>
               )}
               {data.related.length > 0 && (

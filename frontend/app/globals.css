@@ -543,6 +543,19 @@ dialog .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap
 .worked p { font-weight: 600; }
 .worked p.working, .worked p.quiet { color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .finding h3 { margin: 6px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.brief { display: grid; gap: 10px; }
+.brief h3 { font-size: 15px; }
+.brief > ul { display: grid; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--card); background: var(--surface); list-style: none; }
+.brief > ul > li + li { border-top: 1px solid var(--border); }
+.brief > ul button { display: grid; grid-template-columns: minmax(92px, auto) 1fr; gap: 2px 16px; align-items: baseline; width: 100%; padding: 14px 20px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.brief > ul button:hover, .brief > ul button[aria-pressed="true"] { background: color-mix(in srgb, var(--control) 18%, transparent); }
+.brief > ul button:focus-visible { outline-offset: -2px; }
+.brief strong { font-size: 20px; font-weight: 550; letter-spacing: -0.02em; }
+.brief small { grid-column: 2; color: var(--muted); font-size: 13px; }
+.brief small.warn { color: var(--warn); }
+.starters { display: flex; flex-wrap: wrap; gap: 8px; }
+.starters button { min-height: 40px; padding: 0 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: inherit; font: inherit; font-size: 14px; cursor: pointer; }
+.starters button:hover { border-color: var(--control); }
 .sheet.possible .worked { border-style: dashed; border-color: var(--warn); }
 
 /* ---------- analytics ---------- */

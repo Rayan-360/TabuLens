@@ -109,6 +109,52 @@ def plan(question: str) -> Plan | None:
     return None
 
 
+_FOLLOW = re.compile(r"^(and|or|so|then|ok|also|what about|how about|same for|for)\b[\s,]*(what about|how about|for|in|the same for)?\b", re.I)
+_BEFORE = re.compile(r"\b(the )?(year before( that)?|previous year|prior year|last year)\b", re.I)
+_TO_LAST = re.compile(r"\b(vs\.?|versus|than|from|against|over|to|with|on) (the )?(last|previous|prior) year\b|\bup or down\b", re.I)
+_FUTURE = re.compile(r"\b(will|forecast|predict(ed|ion)?|next (year|quarter|month)|in the future|going to be|expected to)\b", re.I)
+
+
+def asks_future(question: str) -> bool:
+    return bool(_FUTURE.search(question))
+
+
+def wants_change(question: str) -> bool:
+    return bool(_CHANGE.search(question) or _TO_LAST.search(question))
+
+
+def item_in(question: str) -> str:
+    """What the question is about, whatever it wants done with it."""
+    p = plan(question)
+    return p.item if p else item_of(question, _TO_LAST)
+
+
+def follow_up(question: str, previous: str) -> str:
+    """"and what about 2024?" -> the previous question, asked about 2024. Otherwise unchanged."""
+    q = question.strip()
+    lead = _FOLLOW.match(q)
+    if not previous or not lead:
+        return q
+    rest, old_years = q[lead.end():].strip(" ,?."), [int(y) for y in _YEAR.findall(previous)]
+    new_years = _YEAR.findall(rest)
+    if not new_years and old_years and _BEFORE.search(rest):
+        new_years, rest = [str(max(old_years) - 1)], _BEFORE.sub("", rest)
+    new, old = item_of(rest), item_in(previous)
+    if len(new.split()) > 5 or (not new and not new_years):
+        return q                                   # a question of its own that happens to start with "and"
+    out = previous
+    asks_one = re.match(r"(what (was|were|is|are)|(by )?how much (did|has|have))\b", previous.strip(), re.I)
+    if new and asks_one and old and old.lower() in out.lower():
+        at = out.lower().index(old.lower())
+        out = out[:at] + new + out[at + len(old):]
+    elif new:
+        out = f"What was {new}" + (f" in {old_years[-1]}?" if old_years and not new_years else "?")
+    if new_years:
+        kept = _YEARS.sub("", out).strip(" ?.")
+        out = f"{kept} in {' and '.join(new_years)}?"
+    return re.sub(r"\s+", " ", out)
+
+
 def printed_as(question: str, item: str, label: str) -> bool:
     """Is what looks like a calculation really the name of a row ("Net change in cash")?"""
     def stems(text: str) -> set[str]:
@@ -152,6 +198,17 @@ def _self_check() -> None:
     assert printed_as("What was the net change in cash?", "net cash", "Net change in cash")
     assert printed_as("What was the gross margin?", "gross profit", "Gross margin (%)")
     assert not printed_as("How much did debt increase?", "debt", "Increase in payables")
+
+    for q, before, want in (
+            ("and what about 2024?", "What was revenue in 2025?", "What was revenue in 2024?"),
+            ("How about the previous year?", "What was revenue in 2025?", "What was revenue in 2024?"),
+            ("and net profit?", "How much did revenue grow in 2025?", "How much did net profit grow in 2025?"),
+            ("what about cash?", "give me a summary", "What was cash?"),
+            ("What was revenue?", "What was net profit?", "What was revenue?"),
+            ("and what about 2024?", "", "and what about 2024?")):
+        assert follow_up(q, before) == want, (q, follow_up(q, before))
+    assert asks_future("What will revenue be?") and not asks_future("What was revenue?")
+    assert wants_change("sales vs last year") and not wants_change("sales in 2025")
     print("plan self-check passed")
 
 

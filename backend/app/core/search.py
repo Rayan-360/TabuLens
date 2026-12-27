@@ -200,6 +200,13 @@ def search(question: str, tables: list[dict], limit: int = 8) -> list[dict]:
     return [rows[i] for i, _ in best[:limit]]
 
 
+def covers(item: str, row: dict) -> bool:
+    """Is every word of the item in this row's own text? Two words at least: one alone proves little."""
+    words = [w for w in _words(item) if w not in _STOP]
+    text = set(_words(" ".join([row["label"], row["section"], *(v["column"] for v in row["values"])])))
+    return len(words) >= 2 and all(same & text for same in _expand(words, text).values())
+
+
 # ---------------------------------------------------------------- self-check
 
 def _table(name: str, table: dict, index: int = 0, reviewed: bool = False) -> dict:

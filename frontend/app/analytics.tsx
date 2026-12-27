@@ -86,7 +86,7 @@ function Compared({ data, names }: { data: Overview; names: [string, string] }) 
               </tbody>
             </table>
           </div>
-          <p className="quiet">Each document’s latest year. The change runs from the earlier year to the later one, and is left out when the years are the same. Check that both documents use the same company, currency and unit.</p>
+          <p className="quiet">The latest year in each document. Check that both use the same currency and unit.</p>
         </>
       )}
     </section>
@@ -154,7 +154,7 @@ export function AnalyticsPage({ docs, documentId, otherId }: { docs: DocSummary[
             ) : (
               <>
                 <ul className="figures">{data.figures.map((f) => <FigureChart key={f.id} f={f} />)}</ul>
-                <p className="quiet">Each chart has its own scale. Choose a bar to open the table its number came from.</p>
+                <p className="quiet">Each chart has its own scale. Choose a bar to open its table.</p>
                 <FigureTable figures={data.figures} />
               </>
             )}

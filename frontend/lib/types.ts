@@ -212,11 +212,20 @@ export interface Calculation {
 }
 
 /** "possible": shown, but the second check did not confirm it is what was asked. */
+/** Several facts for a question that names no single row, such as "how is the company doing?". */
+export interface Brief {
+  title: string;
+  lines: (Omit<Calculation, "op"> & { facts: Fact[] })[];
+  note: string;
+}
+
 export interface AskResult {
+  question: string;             // as understood: a follow-up is filled in from the question before it
   state: "answered" | "possible" | "not_found" | "model_unavailable";
   message: string;
   answers: Fact[];              // with a calculation, the numbers that went into it
   calculation: Calculation | null;
+  brief: Brief | null;
   related: Fact[];
 }
 
