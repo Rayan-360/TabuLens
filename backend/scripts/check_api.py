@@ -107,6 +107,8 @@ def main() -> None:
         assert r["state"] == "answered" and r["answers"][0]["document"] == "invoice.png", r
         r = code(c.post("/ask", json={"question": "What was revenue in 2025?", "document_id": pdf["id"]}), 200).json()
         assert [(a["value"], a["column"], a["table_index"]) for a in r["answers"]] == [("12,400", "FY2025", 1)], r
+        r = code(c.post("/ask", json={"question": "How much did revenue grow in 2025?", "document_id": pdf["id"]}), 200).json()
+        assert r["calculation"]["value"] == "+13.8%" and len(r["answers"]) == 2, r
         assert code(c.post("/ask", json={"question": "revenue in 1999"}), 200).json()["state"] == "not_found"
         code(c.post("/ask", json={"question": "revenue", "document_id": "missing"}), 404)
         for bad in ({"question": ""}, {"question": "x" * 501}, {}):
@@ -114,6 +116,12 @@ def main() -> None:
         code(c.post("/ask", json={"question": "revenue"}, headers={"Origin": "https://evil.example"}), 403)
     finally:
         api.ask.answer = real
+
+    o = code(c.get(f"/documents/{pdf['id']}/overview"), 200).json()
+    assert o["figures"][0]["change"]["value"] == "+13.8%" and o["comparison"] is None, o["figures"][:1]
+    assert code(c.get(f"/documents/{pdf['id']}/overview?compare_with={doc['id']}"), 200).json()["comparison"] is not None
+    code(c.get("/documents/missing/overview"), 404)
+    code(c.get(f"/documents/{pdf['id']}/overview?compare_with=missing"), 404)
 
     # A file that cannot be read is not saved.
     code(c.post("/extract", files={"file": ("a.txt", b"hello", "text/plain")}), 422)
@@ -124,7 +132,7 @@ def main() -> None:
     for r in (c.get(f"/documents/{doc['id']}"), c.get(f"/documents/{doc['id']}/file"),
               c.delete(f"/documents/{doc['id']}"), correct(version=4)):
         code(r, 404)
-    print("API check passed: save, reopen, correct, sign off, conflicts, downloads, other sites refused, questions, delete")
+    print("API check passed: save, reopen, correct, sign off, conflicts, downloads, other sites refused, questions, overview, delete")
 
 
 if __name__ == "__main__":

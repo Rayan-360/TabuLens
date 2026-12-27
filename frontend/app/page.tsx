@@ -6,6 +6,7 @@ import {
 } from "@/lib/api";
 import { changeText, coverageText, signOffText, tableState } from "@/lib/status";
 import type { Doc, DocSummary, Item, Table } from "@/lib/types";
+import { AnalyticsPage } from "./analytics";
 import { AskPage } from "./ask";
 import { Bench } from "./bench";
 import {
@@ -14,12 +15,13 @@ import {
 } from "./components";
 
 /* The address decides what is shown, so refresh, Back and links all work:
-   #/  ·  #/documents/<filter>  ·  #/ask  ·  #/ask/<id>  ·  #/doc/<id>  ·  #/doc/<id>/<table index>
+   #/  ·  #/documents/<filter>  ·  #/ask  ·  #/ask/<id>  ·  #/analytics/<id>/<other id>  ·  #/doc/<id>  ·  #/doc/<id>/<table index>
    Older links still work: #/review and #/history open Documents. */
 type Route =
   | { view: "home" }
   | { view: "documents"; filter: FilterId }
   | { view: "ask"; documentId: string }
+  | { view: "analytics"; documentId: string; otherId: string }
   | { view: "doc"; id: string; index: number | null };
 
 function parseRoute(hash: string): Route {
@@ -28,6 +30,7 @@ function parseRoute(hash: string): Route {
   if (view === "review") return { view: "documents", filter: "open" };
   if (view === "history") return { view: "documents", filter: "all" };
   if (view === "ask") return { view, documentId: id ?? "" };
+  if (view === "analytics") return { view, documentId: id ?? "", otherId: index ?? "" };
   if (view === "doc" && id) return { view, id, index: /^\d+$/.test(index ?? "") ? Number(index) : null };
   return { view: "home" };
 }
@@ -123,7 +126,7 @@ export default function Home() {
 
   const docName = docId && doc?.id === docId ? doc.name : null;
   useEffect(() => {
-    const page = docName ?? { home: "Add a document", documents: "Documents", ask: "Ask", doc: "Document" }[view ?? "home"];
+    const page = docName ?? { home: "Add a document", documents: "Documents", ask: "Ask", analytics: "Analytics", doc: "Document" }[view ?? "home"];
     document.title = `${page} · TabuLens`;
   }, [view, docName]);
 
@@ -206,6 +209,7 @@ export default function Home() {
   const links: { to: string; name: string; icon: IconName; on: boolean; count?: number }[] = [
     { to: "#/", name: "Add document", icon: "plus", on: view === "home" },
     { to: "#/documents/open", name: "Documents", icon: "list", on: view === "documents" || view === "doc", count: waiting.length },
+    { to: docId ? `#/analytics/${docId}` : "#/analytics", name: "Analytics", icon: "chart", on: view === "analytics" },
     { to: "#/ask", name: "Ask", icon: "ask", on: view === "ask" },
   ];
 
@@ -287,6 +291,13 @@ export default function Home() {
             <div className="title"><h1>Documents</h1></div>
             {listProblem}
             {docs ? <Documents docs={docs} filter={route.filter} onDelete={onDelete} /> : !listError && <Skeleton rows={6} />}
+          </div>
+        )}
+        {route?.view === "analytics" && (
+          <div className="page">
+            {listProblem}
+            {docs ? <AnalyticsPage docs={docs} documentId={route.documentId} otherId={route.otherId} />
+              : !listError && <><h1 className="sr">Analytics</h1><Skeleton rows={6} /></>}
           </div>
         )}
         {route?.view === "ask" && (

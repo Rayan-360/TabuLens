@@ -23,12 +23,14 @@ import re
 import sqlite3
 from difflib import get_close_matches
 
+from app.core.analytics import period_columns
 from app.core.table_reasoner import HEADER_WORDS, analyse
 
 MAX_QUESTION = 500
 CLOSE = 0.88           # spelling similarity for OCR slips ("liabillities")
 
 _WORD = re.compile(r"[^\W_]+")
+_UNIT = re.compile(r"\b(thousand|million|billion|crore|lakh)s?\b|['\u2019]000s?\b", re.I)
 _STOP = frozenset(
     "a an the of in on at to for from by with and or is are was were be been do does did has have had "
     "what whats which who how much many when where why give show tell me us my our their its it this that "
@@ -52,6 +54,10 @@ _SYNONYMS = [
 def _generic_rows(item: dict) -> list[dict]:
     cells = item["table"]["cells"]
     layout = analyse(cells)
+    years = {c: y for y, c in period_columns(layout, cells)}      # empty unless the columns are clearly years
+    printed = {(m.group(1) or "thousand").lower() + "s"
+               for r in cells[:layout.header_rows] for m in _UNIT.finditer(" ".join(r))}
+    unit = printed.pop() if len(printed) == 1 else ""              # as printed in the headings, if it is
     checks = item["validation"].get("checks", [])
     failed_cols = {c["col"] for c in checks if not c["ok"]} | {i.get("col") for i in item["validation"]["issues"]}
     covered = {(r, c["col"]) for c in checks if c["ok"] for r in [c["row"], *c.get("inputs", [])]}
@@ -79,7 +85,7 @@ def _generic_rows(item: dict) -> list[dict]:
             section = row.label
             continue
         values = [{"key": f"{row.idx}:{c}", "column": layout.col_names[c], "value": cells[row.idx][c].strip(),
-                   "status": status(row.idx, c)}
+                   "status": status(row.idx, c), "year": years.get(c), "unit": unit}
                   for c in layout.numeric_cols if row.vals.get(c) is not None]
         if row.label and values:
             out.append({"label": row.label, "section": section if row.kind != "total" else "", "values": values})
@@ -98,7 +104,8 @@ def _invoice_rows(item: dict) -> list[dict]:
     def value(key: str, column: str, v, row: int | None, field: str, bad: bool, covered: bool) -> dict:
         status = ("reviewed" if item["reviewed"] else "needs_review" if bad or (row, field) in low
                   else "checked" if covered else "unchecked")
-        return {"key": key, "column": column, "value": f"{v:,.2f}".removesuffix(".00"), "status": status}
+        return {"key": key, "column": column, "value": f"{v:,.2f}".removesuffix(".00"), "status": status,
+                "year": None, "unit": ""}
 
     out = []
     for i, line in enumerate(t.get("line_items", [])):
@@ -284,6 +291,11 @@ def _self_check() -> None:
     # Sections: shown for the rows inside a block, never carried past its total.
     by_label = {r["label"]: r["section"] for r in rows_of([tables[0]])}
     assert by_label["Inventories"] == "Current assets" and by_label["Total assets"] == "", by_label
+
+    years = {(v["column"], v["year"], v["unit"]) for r in rows_of([tables[1]]) for v in r["values"]}
+    assert years == {("FY2025", 2025, ""), ("FY2024", 2024, "")}, years
+    scaled = gen([["In millions", "2025", "2024"], ["Sales", "12", "10"], ["Tax", "2", "1"]])
+    assert {v["unit"] for r in rows_of([_table("scaled", scaled)]) for v in r["values"]} == {"millions"}
     print("search self-check passed")
 
 

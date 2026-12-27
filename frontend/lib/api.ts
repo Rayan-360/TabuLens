@@ -1,7 +1,7 @@
 // Single seam between UI and backend. If the backend later goes async (job
 // submit + poll), only this file changes.
 
-import type { AskResult, Doc, DocSummary, Item } from "./types";
+import type { AskResult, Doc, DocSummary, Item, Overview } from "./types";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -37,6 +37,10 @@ export const listDocuments = () => call<DocSummary[]>("/documents");
 export const getDocument = (id: string) => call<Doc>(`/documents/${encodeURIComponent(id)}`);
 export const deleteDocument = (id: string) => call<void>(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const fileUrl = (id: string) => `${BASE}/documents/${encodeURIComponent(id)}/file`;
+
+/** Key figures, facts and warnings for a whole document, with another beside it if given. */
+export const getOverview = (id: string, compareWith: string | null) =>
+  call<Overview>(`/documents/${encodeURIComponent(id)}/overview${compareWith ? `?compare_with=${encodeURIComponent(compareWith)}` : ""}`);
 
 /** Find saved numbers that answer a question, in one document or (null) all of them. */
 export const askQuestion = (question: string, documentId: string | null) =>

@@ -7,6 +7,7 @@ GET    /documents/{id}/file       the original upload, as a download
 DELETE /documents/{id}            permanently delete it, its tables and its corrections
 POST   /tables/{id}/corrections   {"version", "key", "value"}: correct one cell and re-check
 PUT    /tables/{id}/reviewed      {"version", "reviewed"}: sign off, or undo it
+GET    /documents/{id}/overview    key figures, facts and warnings together; ?compare_with={id} (see overview.py)
 POST   /ask                       {"question", "document_id"?}: find saved numbers that answer it (see ask.py)
 
 A document is {"id", "name", "created_at", "pages_total", "pages_read", "page_images", "items"};
@@ -42,7 +43,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.core import analytics, ask, corrections, document, reasoner, review, store, suggest, table_reasoner
+from app.core import analytics, ask, corrections, document, overview, reasoner, review, store, suggest, table_reasoner
 
 load_dotenv()  # reads backend/.env
 
@@ -160,6 +161,12 @@ def list_documents():
 @app.get("/documents/{document_id}")
 def get_document(document_id: str):
     return store.get_document(document_id)
+
+
+@app.get("/documents/{document_id}/overview")
+def get_overview(document_id: str, compare_with: str | None = None):
+    """Key figures, facts and warnings for the whole document, worked out from its saved tables now."""
+    return overview.build(store.all_tables(document_id), store.all_tables(compare_with) if compare_with else None)
 
 
 @app.get("/documents/{document_id}/file")

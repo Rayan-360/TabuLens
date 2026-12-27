@@ -197,12 +197,46 @@ export interface Fact {
   table_id: string;
   table_index: number;
   page: number;
+  year: number | null;
+  unit: string;                 // as printed in the headings ("millions"), or ""
+}
+
+/** A sum worked out by the backend from saved numbers, with its working. */
+export interface Calculation {
+  op: "change" | "ratio" | "average" | "extreme" | "documents";
+  value: string;
+  text: string;
+  formula: string;
+  note: string;
+  provisional: boolean;         // one of its numbers needs review
 }
 
 /** "possible": shown, but the second check did not confirm it is what was asked. */
 export interface AskResult {
   state: "answered" | "possible" | "not_found" | "model_unavailable";
   message: string;
-  answers: Fact[];
+  answers: Fact[];              // with a calculation, the numbers that went into it
+  calculation: Calculation | null;
   related: Fact[];
+}
+
+export interface FigurePoint {
+  year: number;
+  value: string;                // as printed
+  number: number;
+  status: Fact["status"];
+  unit: string;
+  document_id: string;
+  table_index: number;
+  page: number;
+}
+export interface Figure { id: string; name: string; points: FigurePoint[]; change: Calculation | null }
+
+/** One document at a glance (backend: overview.py). */
+export interface Overview {
+  figures: Figure[];
+  conflicts: { name: string; year: number; facts: FigurePoint[] }[];
+  insights: { text: string; formula: string; provisional: boolean; table_index: number; page: number }[];
+  warnings: { kind: "check" | "unusual"; message: string; table_index: number; page: number }[];
+  comparison: { name: string; facts: FigurePoint[]; change: Calculation | null }[] | null;
 }

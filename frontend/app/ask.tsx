@@ -106,9 +106,11 @@ function Origin({ fact }: { fact: Fact }) {
   );
 }
 
+interface Suggestion { label: string; column: string; years: number }
+
 /** Questions made from rows that are really in the saved tables, so each has something to find. */
 function useSuggestions(docs: DocSummary[], documentId: string) {
-  const [list, setList] = useState<{ label: string; column: string }[]>([]);
+  const [list, setList] = useState<Suggestion[]>([]);
   const ids = (documentId ? [documentId] : docs.slice(0, 5).map((d) => d.id)).join(",");
   useEffect(() => {
     let outdated = false;
@@ -122,13 +124,14 @@ function useSuggestions(docs: DocSummary[], documentId: string) {
         const { rows, head } = gridOf(item, tableState(item));
         const column = (head[head.length - 1]?.[1] ?? "").trim();
         if (!/\b(19|20)\d\d\b|FY\d\d/.test(column)) return [];
+        const years = head[head.length - 1].filter((h) => /\b(19|20)\d\d\b|FY\d\d/.test(h)).length;
         return rows.filter((r) => r.kind !== "section" && r.keys[0] && r.label.trim())
-          .map((r) => ({ label: r.label.replace(/[\s.:]+$/, ""), column }));
+          .map((r) => ({ label: r.label.replace(/[\s.:]+$/, ""), column, years }));
       }));
       // A name used by more than one row can't have one clear answer, so it isn't suggested.
       const uses = new Map<string, number>();
       for (const r of perDoc.flat()) uses.set(r.label.toLowerCase(), (uses.get(r.label.toLowerCase()) ?? 0) + 1);
-      const out: { label: string; column: string }[] = [];
+      const out: Suggestion[] = [];
       // One from each document in turn, so a long table doesn't fill the list.
       for (let i = 0; out.length < 6 && i < 40; i++) {
         for (const rows of perDoc) {
@@ -226,20 +229,23 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
             <button className="btn" disabled={busy || !question.trim()}>{busy ? "Looking…" : "Ask"}</button>
           </div>
         </form>
-        <p id="ask-help" className="quiet">Ask for one item and its year. It finds numbers but doesn’t calculate. The AI model runs on this computer.</p>
+        <p id="ask-help" className="quiet">Ask for a number, or how much it changed, its share of another number, its average or its best year. Everything runs on this computer.</p>
       </div>
 
       {asked === null && suggestions.length > 0 && (
         <section className="suggest" aria-labelledby="suggest-h">
           <h2 id="suggest-h">In your tables</h2>
           <ul>
-            {suggestions.map((s) => (
-              <li key={s.label}>
-                <button type="button" onClick={() => ask(`What was ${s.label} in ${s.column}?`)}>
-                  <span>{s.label}</span><span className="num">{s.column}</span><Icon name="next" />
-                </button>
-              </li>
-            ))}
+            {suggestions.map((s, i) => {
+              const change = i % 2 === 1 && s.years > 1;       // some to look up, some to work out
+              return (
+                <li key={s.label}>
+                  <button type="button" onClick={() => ask(change ? `How much did ${s.label} change?` : `What was ${s.label} in ${s.column}?`)}>
+                    <span>{s.label}</span><span className="num">{change ? "change" : s.column}</span><Icon name="next" />
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
@@ -254,11 +260,20 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
               <h2 className={warn ? "warn" : ""}>{warn && <Icon name="alert" />}{TITLE[data.state]}</h2>
               {data.message && <p>{data.message}</p>}
               {doubtful && <p className="warn">A number below needs review. Compare it with the source before using it.</p>}
+              {data.calculation && (
+                <div className="worked">
+                  <strong className="num">{data.calculation.value}</strong>
+                  <p>{data.calculation.text}</p>
+                  <p className="working">Working: <span className="num">{data.calculation.formula}</span></p>
+                  {data.calculation.note && <p className="quiet">{data.calculation.note}</p>}
+                </div>
+              )}
               {data.answers.length > 0 && (
                 <>
+                  {data.calculation && <h3>Numbers used</h3>}
                   {/* Only a single answer is set large. With several, none is presented as the one. */}
                   <ul className="numbers">{data.answers.map((f) => row(f, data.answers.length === 1))}</ul>
-                  <p className="quiet">The AI chose the row. The value is copied from your saved table, so check the source for units and make sure it’s the right row.</p>
+                  <p className="quiet">{data.calculation ? "The sum uses fixed formulas, not AI. Its numbers are copied from your saved tables" : "The value is copied from your saved table"}, so check the source for units and make sure it’s the right row.</p>
                 </>
               )}
               {data.related.length > 0 && (

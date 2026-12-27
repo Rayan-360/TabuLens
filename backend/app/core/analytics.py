@@ -51,6 +51,8 @@ _KEY_ROWS = {
     "net_profit": re.compile(r"^net (income|profit|earnings)( \(loss\))?$|^profit for the (year|period)$"),
     "total_assets": re.compile(r"^total assets$"),
     "total_liabilities": re.compile(r"^total liabilities$"),
+    "total_equity": re.compile(r"^total (stockholders[’']?|shareholders[’']?|shareowners[’']?)? ?equity$"),
+    "cash": re.compile(r"^cash and (cash )?equivalents$"),
     "current_assets": re.compile(r"^total current assets$"),
     "current_liabilities": re.compile(r"^total current liabilities$"),
 }

@@ -13,6 +13,7 @@ Needs Ollama running with the model.
     cd backend
     python scripts/eval_ask.py --set tune
     python scripts/eval_ask.py --set final --real 100
+    python scripts/eval_ask.py --set calc-tune        (growth, margins, averages...)
 """
 
 from __future__ import annotations
@@ -77,6 +78,44 @@ FINAL = [
     ("What were lease liabilities in 2025?", NONE),
     ("What was the discount on the invoice?", NONE),
     ("How many desks were ordered?", NONE),
+]
+
+
+# Calculations: (question, the right result). None = there is nothing to calculate it from.
+# Both lists were written before any model answer to them was seen.
+CALC_TUNE = [
+    ("How much did revenue grow in 2025?", "+13.8%"),
+    ("By what percentage did net profit change from 2024 to 2025?", "+20.3%"),
+    ("How much more did they sell in 2025 than in 2024?", "+13.8%"),
+    ("What was the growth in total assets?", "+7.2%"),
+    ("Did inventories go up in 2025?", "+8.1%"),
+    ("What was the gross margin in 2025?", "41.1%"),
+    ("What percentage of revenue was cost of sales in 2024?", "59.6%"),
+    ("Current ratio in 2025", "1.95"),
+    ("What is the average net profit?", "2,060"),
+    ("Which year had the highest operating profit?", "2025"),
+    ("Tax as a percentage of the subtotal on the invoice", "7.5%"),
+    ("How much did revenue grow in 2024?", None),
+    ("How much did EBITDA grow in 2025?", None),
+    ("What percentage of revenue was spent on research in 2025?", None),
+    ("How much did the number of employees change?", None),
+]
+CALC_FINAL = [
+    ("How much did cost of sales rise in 2025?", "+12.3%"),
+    ("What was the year on year change in operating profit?", "+20.5%"),
+    ("By how much did income tax increase between 2024 and 2025?", "+21.0%"),
+    ("Has total equity grown since 2024?", "+16.9%"),
+    ("How did trade receivables change in 2025?", "+10.9%"),
+    ("What was the net margin in 2024?", "17.2%"),
+    ("What was the operating margin in 2025?", "24.2%"),
+    ("What share of total assets was cash in 2025?", "8.1%"),
+    ("Ratio of total liabilities to total equity in 2025", "0.82"),
+    ("What were average selling expenses?", "1,125"),
+    ("In which year was gross profit lowest?", "2024"),
+    ("How much did depreciation change in 2025?", None),
+    ("What is interest expense as a percentage of revenue in 2025?", None),
+    ("How much did revenue change between 2021 and 2023?", None),
+    ("What was the average share price?", None),
 ]
 
 
@@ -188,12 +227,48 @@ def run(name: str, questions: list, show: bool) -> dict:
     return out
 
 
+def run_calculations(name: str, questions: list, tables: list[dict], show: bool) -> dict:
+    right, wrong_shown, times, mistakes = Counter(), Counter(), [], []
+    for q, want in questions:
+        t0 = time.perf_counter()
+        r = ask.answer(q, lambda: tables)
+        times.append(time.perf_counter() - t0)
+        got = r["calculation"] and r["calculation"]["value"]
+        right["with an answer" if want else "without one"] += got == want and (want is not None or not r["answers"])
+        if got is not None and got != want:
+            wrong_shown[r["state"]] += 1
+        if got != want or (want is None and r["answers"]):
+            mistakes.append((q, f"wanted {want}", f"got {got}", r["state"], r["message"],
+                             [(a["label"], a["column"], a["value"]) for a in r["answers"]]))
+    n = sum(w is not None for _, w in questions)
+    out = {"questions": len(questions), "right_when_there_is_an_answer": f"{right['with an answer']}/{n}",
+           "right_when_there_is_none": f"{right['without one']}/{len(questions) - n}",
+           "wrong_results_shown": dict(wrong_shown), "median_seconds": round(statistics.median(times), 2)}
+    if show:
+        out["mistakes"] = mistakes
+    print(f"\n===== {name}\n" + json.dumps(out, indent=2, ensure_ascii=False))
+    return out
+
+
+def save(which: str, out: dict) -> None:
+    path = PROJECT / "results" / "ask"
+    path.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"\W+", "_", ask.model_name())
+    (path / f"{name}_{which}.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--set", choices=["tune", "final"], default="tune")
+    ap.add_argument("--set", choices=["tune", "final", "calc-tune", "calc-final"], default="tune")
     ap.add_argument("--real", type=int, default=0, help="also ask about this many real dev tables")
     args = ap.parse_args()
     tables = sample_tables()
+    if args.set.startswith("calc"):
+        ask.ask_ollama("warm up", ask.choices("", search.rows_of(tables)[:1]))
+        tune = args.set == "calc-tune"
+        out = {"model": ask.model_name(), args.set: run_calculations(
+            args.set, CALC_TUNE if tune else CALC_FINAL, tables, tune)}
+        return save(args.set, out)
     written = [(q, right, tables) for q, right in (TUNE if args.set == "tune" else FINAL)]
     known = {(r["label"], v["column"]) for r in search.rows_of(tables) for v in r["values"]}
     for _, right, _ in written:
@@ -203,10 +278,7 @@ def main() -> None:
     out = {"model": ask.model_name(), "written_" + args.set: run(f"written questions ({args.set})", written, args.set == "tune")}
     if args.real:
         out["real_dev_tables"] = run("real dev tables (generated questions)", real_questions(args.real), args.set == "tune")
-    path = PROJECT / "results" / "ask"
-    path.mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"\W+", "_", ask.model_name())
-    (path / f"{name}_{args.set}.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    save(args.set, out)
 
 
 if __name__ == "__main__":
