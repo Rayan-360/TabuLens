@@ -171,4 +171,40 @@ ImageDraw.Draw(page).rectangle((120, 20, 139, 31), fill="black")
 ink = _table_ink(page, 30)
 assert _tight(ink, 100, 10, 190, 50) == [120, 20, 140, 32], _tight(ink, 100, 10, 190, 50)
 assert _tight(ink, 0, 0, 90, 60) is None
+
+
+# Every word of a PDF stands where it is printed, also when the page is cropped or turned.
+import io  # noqa: E402
+
+import pypdfium2  # noqa: E402
+
+from app.core import document  # noqa: E402
+
+SAMPLE = Path(__file__).resolve().parents[2] / "imgs" / "annual_report_extract.pdf"
+for turn in (0, 90, 180, 270):
+    for paper, crop in ((None, None), (None, (30, 60, 555, 820)), (None, (-50, -50, 700, 900)), ((20, 30, 590, 835), (40, 50, 560, 825))):
+        pdf = pypdfium2.PdfDocument(SAMPLE)
+        pdf[1].set_rotation(turn)
+        if paper:
+            pdf[1].set_mediabox(*paper)
+        if crop:
+            pdf[1].set_cropbox(*crop)
+        saved = io.BytesIO()
+        pdf.save(saved)
+        pdf.close()
+        sheet = document.load(saved.getvalue())[0][1]
+        dark = np.asarray(sheet.image.convert("L")) < 140
+        assert len(sheet.words) > 80 and all(
+            dark[max(0, int(w["y0"])):int(w["y1"]) + 1, max(0, int(w["x0"])):int(w["x1"]) + 1].any() for w in sheet.words), (turn, paper, crop)
+
+# A phone photo is turned upright, and black text on a see-through background stays readable.
+saved, tag = io.BytesIO(), Image.Exif()
+tag[274] = 6
+Image.new("RGB", (40, 20), "white").save(saved, "JPEG", exif=tag)
+assert document.load(saved.getvalue())[0][0].image.size == (20, 40)
+saved, clear = io.BytesIO(), Image.new("RGBA", (40, 20), (0, 0, 0, 0))
+clear.paste((0, 0, 0, 255), (5, 5, 10, 10))
+clear.save(saved, "PNG")
+image = document.load(saved.getvalue())[0][0].image
+assert image.getpixel((0, 0)) == (255, 255, 255) and image.getpixel((7, 7)) == (0, 0, 0)
 print("reading: all checks passed")

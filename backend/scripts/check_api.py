@@ -99,6 +99,25 @@ def main() -> None:
     r = code(c.post(f"/tables/{inv['id']}/corrections", json={"version": 1, "key": "line:2:unit_price", "value": "75"}), 200).json()
     assert r["validation"]["status"] == "ok" and r["corrections"][0]["to"] == "75", r["corrections"]
 
+    # A scan with a typed footer has a few typed words, but its table must still be read from the picture.
+    from reportlab.pdfgen import canvas
+
+    from app.core import local_extractor
+    scan = Path(os.environ["TABULENS_DB"]).with_name("scan.pdf")
+    paper = canvas.Canvas(str(scan), pagesize=(612, 792))
+    paper.drawImage(str(source), 46, 170, 520, 615)
+    paper.drawString(150, 30, "Scanned by OfficeScan on 12 May 2025, page 1")
+    paper.save()
+    load, locked = local_extractor.document.load, []
+    local_extractor.document.load = lambda *a: (locked.append(local_extractor._GPU_LOCK.locked()), load(*a))[1]
+    try:
+        read = code(upload(scan, "scan.pdf", "application/pdf"), 200).json()
+    finally:
+        local_extractor.document.load = load
+    assert read["items"][0]["table"]["source"] == "ocr" and len(read["items"][0]["table"]["cells"]) > 15
+    assert locked == [True]                                                     # two PDFs opened at once crash PDFium
+    code(c.delete(f"/documents/{read['id']}"), 204)
+
     # Questions: the model is replaced here, so this checks everything around it.
     real = api.ask.answer
     api.ask.answer = partial(real, choose=lambda q, options: [0], confirm=lambda q, row: True, sort=lambda q: "one_number")

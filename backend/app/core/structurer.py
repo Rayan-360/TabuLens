@@ -27,6 +27,10 @@ _HEADER_KEYS = [
     ("description", ("description", "item", "product", "particulars", "details", "service")),
 ]
 
+# "S.No.", "Item No.", "#": counts the lines, so it is neither the quantity nor the description.
+_LINE_NO = re.compile(r"\W*(?:(?:s|sl|sr|serial|item|line|product|part)[\s./]*(?:no|nr|num|number)|#)\W*")
+_TAX = re.compile(r"tax(?!i|ab)|(?<![a-z])[cisu]?gst(?![a-z])|(?<![a-z])vat(?![a-z])")      # not "taxi", "taxable", "elevator"
+
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?|-?\.\d+")
 
 
@@ -34,13 +38,14 @@ def parse_number(text: str) -> float | None:
     """'1,120.00' -> 1120.0, '$ 54.00' -> 54.0, '(12.50)' -> -12.5. None if no number."""
     if not text:
         return None
-    t = text.strip()
+    t = text.strip().replace("\u2212", "-")        # the longer minus sign many PDFs print
     t = re.sub(r"^(?:\.\s*){2,}|(?:\s*\.){2,}$|…", "", t).strip()            # ". . . . (1,176)" -> "(1,176)"
     # A single leftover leader dot: ". 227,183", ". (1,176)", ".$ 5". A real decimal (".5")
     # has its digit straight after the dot, so it is untouched.
     t = re.sub(r"(?<![\w.])\.(?=\s|[($\u20b9\u20ac\u00a3])", "", t).strip()
     t = re.sub(r"^(?:[$₹€£]|rs\.?|inr|usd)\s*", "", t, flags=re.I)   # "$ (299)" -> "(299)"
-    negative = (t.startswith("(") and t.rstrip("%").endswith(")")) or t.startswith("-")
+    negative = (t.startswith("(") and t.rstrip("%").endswith(")")) or t.startswith(("-", "\u2013")) \
+        or bool(re.fullmatch(r"[\d,.]*\d-", t))                               # "100-"
     t = t.replace(" ", "")
     t = re.sub(r"(?:\.{2,}|…+)", "", t)          # leader dots: "Total ..... 1,234"
     m = _NUM_RE.search(t)
@@ -64,7 +69,7 @@ def _map_header(row: list[str]) -> dict[str, int]:
     roles: dict[str, int] = {}
     for col, cell in enumerate(row):
         cell_l = cell.lower().strip()
-        if not cell_l:
+        if not cell_l or _LINE_NO.fullmatch(cell_l):
             continue
         for field, keys in _HEADER_KEYS:
             if field in roles:
@@ -124,7 +129,9 @@ def structure_line_items(table: dict) -> tuple[list[dict], list[list[dict]]]:
         total_t, total_c = get("line_total")
 
         # Some tables put Subtotal / Total rows inside the table itself.
-        if _total_kind(desc) or (not desc and _total_kind(" ".join(row))):
+        # A row with its own quantity and price is an item, whatever it is called ("Total care plan").
+        priced = parse_number(qty_t) is not None and parse_number(price_t) is not None
+        if not priced and (_total_kind(desc) or (not desc and _total_kind(" ".join(row)))):
             # The value is the last numeric cell.
             total_rows.append([{"text": t, "confidence": 1.0, "x0": 0, "box": b} for t, b in zip(row, brow) if t])
             continue
@@ -159,7 +166,7 @@ def _total_kind(label: str) -> str | None:
         return None
     if "subtotal" in l:
         return "subtotal"
-    if any(k in l for k in ("tax", "gst", "vat", "cgst", "sgst", "igst")):
+    if _TAX.search(label.lower()):
         return "tax"
     if any(k in l for k in ("grandtotal", "total", "amountdue", "balancedue")):
         return "grand_total"
@@ -235,6 +242,25 @@ def _self_check() -> None:
     assert parse_number("Total . 1,234") == 1234 and parse_number("Rs. 500") == 500
     assert parse_number("0.5") == 0.5 and parse_number("$ .75") == 0.75 and parse_number("(.30)") == -0.3
     assert parse_number(".5") == 0.5 and parse_number("(16,238 )") == -16238
+    assert parse_number("\u221250") == -50 and parse_number("$ \u22121,205") == -1205 and parse_number("\u20133.2%") == -3.2
+    assert parse_number("1,100-") == -1100 and parse_number("2024-25") == 2024 and parse_number("5 -") == 5
+
+    def lines(head, *rows):
+        cells = [head, *rows]
+        assert is_invoice_table({"cells": cells})
+        return structure_invoice({"cells": cells, "confidence": [[1.0] * len(head) for _ in cells]}, [])
+    # Words that only contain "tax", "vat" or "total" are ordinary items; real totals rows still count.
+    inv = lines(["Description", "Qty", "Unit price", "Amount"], ["Taxi fare", "2", "15.00", "30.00"],
+                ["Elevator service", "1", "200.00", "200.00"], ["Renovation", "", "", "50.00"],
+                ["Total care plan", "1", "20.00", "20.00"], ["Subtotal", "", "", "300.00"], ["SalesTax 10%", "", "", "30.00"],
+                ["Total", "4", "", "330.00"])
+    assert [i["line_total"] for i in inv["line_items"]] == [30, 200, 50, 20], inv
+    assert (inv["subtotal"], inv["tax"], inv["grand_total"]) == (300, 30, 330), inv
+    assert [_total_kind(x) for x in ("VAT 20%", "CGST @9%", "Taxes", "Taxable value", "Kingston")] == ["tax", "tax", "tax", None, None]
+    # A line number is not the quantity.
+    for no in ("S.No.", "Sl. No", "Item No.", "#"):
+        got = lines([no, "Description", "Qty", "Rate", "Amount"], ["7", "Desk", "2", "50.00", "100.00"])["line_items"][0]
+        assert (got["description"], got["qty"]) == ("Desk", 2), (no, got)
     print("structurer self-check passed")
 
 

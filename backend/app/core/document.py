@@ -15,7 +15,7 @@ import base64
 import io
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 MAX_PAGES = 20        # a longer PDF is cut here (annual reports: upload the relevant pages)
 RENDER_SCALE = 2.0    # 144 DPI: enough detail for the table models and OCR
@@ -67,6 +67,23 @@ def preview(image: Image.Image) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def _upright(image: Image.Image) -> Image.Image:
+    """Turned the way a phone says it should be, with white behind any see-through parts."""
+    image = ImageOps.exif_transpose(image)
+    if image.has_transparency_data:
+        image = image.convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
+    return image.convert("RGB")
+
+
+def _trimmed(page) -> tuple[float, float]:
+    """How much of a PDF page is cropped away on the left and at the top, as it is displayed."""
+    mx0, my0, mx1, my1 = page.get_mediabox()
+    cx0, cy0, cx1, cy1 = page.get_cropbox()
+    left, bottom, right, top = (max(0, x) for x in (cx0 - mx0, cy0 - my0, mx1 - cx1, my1 - cy1))
+    return {0: (left, top), 90: (bottom, left), 180: (right, bottom), 270: (top, right)}[page.get_rotation() % 360]
+
+
 def is_pdf(data: bytes, mime_type: str = "") -> bool:
     return data[:5] == b"%PDF-" or mime_type == "application/pdf"
 
@@ -76,7 +93,7 @@ def load(data: bytes, mime_type: str = "") -> tuple[list[Page], int]:
     if not is_pdf(data, mime_type):
         from PIL import UnidentifiedImageError
         try:
-            return [Page(1, Image.open(io.BytesIO(data)).convert("RGB"))], 1
+            return [Page(1, _upright(Image.open(io.BytesIO(data))))], 1
         except UnidentifiedImageError as e:
             raise ValueError("Unsupported file: upload a PDF or an image (PNG, JPG).") from e
 
@@ -93,10 +110,14 @@ def load(data: bytes, mime_type: str = "") -> tuple[list[Page], int]:
     with pdfplumber.open(io.BytesIO(data)) as plumber:
         for i in range(min(total, MAX_PAGES)):
             image = pdf[i].render(scale=RENDER_SCALE).to_pil().convert("RGB")
+            # The picture shows only the cropped page, but pdfplumber places words on the full one.
+            corner = plumber.pages[i].mediabox
+            left, top = (a + b for a, b in zip(_trimmed(pdf[i]), corner))
             raw = plumber.pages[i].extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False)
             words = [{"text": w["text"],
-                      "x0": w["x0"] * RENDER_SCALE, "y0": w["top"] * RENDER_SCALE,
-                      "x1": w["x1"] * RENDER_SCALE, "y1": w["bottom"] * RENDER_SCALE} for w in raw]
+                      "x0": (w["x0"] - left) * RENDER_SCALE, "y0": (w["top"] - top) * RENDER_SCALE,
+                      "x1": (w["x1"] - left) * RENDER_SCALE, "y1": (w["bottom"] - top) * RENDER_SCALE} for w in raw]
+            words = [w for w in words if 0 < w["x1"] and w["x0"] < image.width and 0 < w["y1"] and w["y0"] < image.height]
             pages.append(Page(i + 1, image, words if len(words) >= MIN_WORDS else None))
     pdf.close()
     return pages, total

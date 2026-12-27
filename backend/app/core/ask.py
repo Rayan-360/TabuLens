@@ -590,6 +590,11 @@ def _brief(question: str, load, wanted: list[str] | None = None, topic: str = ""
     why = bool(re.match(r"why\b", question, re.I))
     for d in named or by_doc:
         rep = brief.Report(by_doc[d], _fact)
+        if p and p.since:                          # "since 2023" runs up to the latest year there is
+            latest = max((v["year"] for r in rep.rows for v in r["values"] if v["year"]), default=0)
+            if latest <= p.years[0]:
+                continue
+            years = [p.years[0], latest]
         if topic:
             title, lines, note = brief.topic(rep, topic, years)
         else:
@@ -838,6 +843,13 @@ def _self_check() -> None:
     assert a["calculation"]["formula"].endswith("/ 10,900") and len(a["answers"]) == 2, a
     assert ask_("Which year had the highest revenue?", "Revenue")["calculation"]["value"] == "2025"
     assert ask_("What was average revenue?", "Revenue")["calculation"]["value"] == "11,650"
+    # "Since 2023" runs up to the latest year, for a row's own name and for an everyday word.
+    long = [_table("r.pdf", {"kind": "generic", "cells": [["", "2025", "2024", "2023", "2022"], ["Net sales", "1,400", "1,300", "1,200", "1,000"],
+                                                          ["Net income", "90", "80", "70", "60"]]})]
+    for q in ("How much have net sales grown since 2023?", "How much have sales grown since 2023?"):
+        a = answer(q, lambda: long, down, yes)
+        assert a["state"] == "answered" and [x["value"] for x in a["answers"]] == ["1,200", "1,400"], (q, a)
+    assert not answer("How much have sales grown since 2025?", lambda: long, down, yes)["answers"]
     for q in ("How much did revenue grow in 2020?", "How much did revenue grow in 2024?"):   # no year before it
         a = answer(q, income, never, yes)
         assert a["state"] == "not_found" and a["calculation"] is None, a

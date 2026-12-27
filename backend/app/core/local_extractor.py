@@ -61,17 +61,18 @@ def extract_document(data: bytes, mime_type: str = "") -> dict:
 
     Raises ValueError when nothing usable is found.
     """
-    pages, total = document.load(data, mime_type)
     pdf = document.is_pdf(data, mime_type)
     items, previews = [], {}
     with _GPU_LOCK:
+        pages, total = document.load(data, mime_type)      # inside the lock: two PDFs opened at once crash PDFium
         try:
             for page in pages:
                 text_fn = page.text_in if page.has_text else None
                 found = [t for t in tatr_extractor.extract_tables(page.image, text_fn) if _is_real_table(t)]
                 for raw in found:
                     invoice = structurer.is_invoice_table(raw)
-                    lines = tatr_extractor.extract_lines_below(page.image, raw["bbox"], text_fn=text_fn) if invoice else []
+                    below = text_fn if raw["source"] == "pdf-text" else None
+                    lines = tatr_extractor.extract_lines_below(page.image, raw["bbox"], text_fn=below) if invoice else []
                     items.append({"page": page.number, "table": _structure(raw, page, lines)})
                 if found:
                     previews[page.number] = document.preview(page.image)

@@ -539,7 +539,8 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
     def result(cells, conf, boxes, small=False):
         ox, oy = offset
         moved = [[b and [b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy] for b in row] for row in boxes]
-        return {"cells": cells, "confidence": conf, "boxes": moved, "small_text": small}
+        return {"cells": cells, "confidence": conf, "boxes": moved, "small_text": small,
+                "source": "ocr" if text_fn is None else "pdf-text"}
 
     _, struct, _, _ = _models()
     parts = _run_detr(struct, crop, _STRUCT_TF, STRUCT_THRESHOLD)
@@ -562,9 +563,12 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
         ox, oy = offset
         cells = [[text_fn((col.x0 + ox, y0 + oy, col.x1 + ox, y1 + oy)) or ""
                   if col.x1 - col.x0 >= 4 and y1 - y0 >= 4 else "" for col in cols] for y0, y1 in row_spans]
-        boxes = [[_tight(ink, a, y0, b, y1) if text else None for (a, b), text in zip(spans, row)]
-                 for (y0, y1), row in zip(row_spans, cells)]
-        return result(cells, [[1.0 for _ in cols] for _ in cells], boxes)
+        boxes = [[_tight(ink, a, y0, b, y1) for a, b in spans] for y0, y1 in row_spans]
+        texts = [bool(text) for row, marks in zip(cells, boxes) for text, mark in zip(row, marks) if mark]
+        if sum(texts) * 2 >= len(texts):
+            boxes = [[mark if text else None for text, mark in zip(row, marks)] for row, marks in zip(cells, boxes)]
+            return result(cells, [[1.0 for _ in cols] for _ in cells], boxes)
+        text_fn = None                             # a scan with only a typed footer: read the picture instead
 
     pictures, owners = [], []                                    # owner: (row, column, top, bottom)
     kept = set()
@@ -645,7 +649,6 @@ def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[di
             "bbox": [round(v) for v in (t.x0, t.y0, t.x1, t.y1)],
             "score": round(t.score, 3),
             **_read_crop(crop, text_fn, (x0, y0)),
-            "source": "ocr" if text_fn is None else "pdf-text",
         })
     return results
 
