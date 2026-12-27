@@ -6,8 +6,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl } from "@/lib/api";
 import {
-  LINE_FIELDS, TOTAL_FIELDS, cellLabel, coverageText, factsOf, findings, isShaded, signOffText, tableState,
-  type CellState, type Problem, type TableState,
+  LINE_FIELDS, TOTAL_FIELDS, cellLabel, coverageText, factsOf, findings, isShaded, pageMarks, signOffText, tableState,
+  type CellState, type Mark, type Problem, type TableState,
 } from "@/lib/status";
 import type { Doc, Item } from "@/lib/types";
 import { ConfirmDialog, Icon, type IconName } from "./components";
@@ -196,6 +196,7 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
     );
   }
   const g = item.table.kind === "generic" ? item.table.confidence?.[Number(cell.key.split(":")[0])]?.[Number(cell.key.split(":")[1])] : undefined;
+  const causes = cell.fix ? [] : cell.causes;
   const link = (key: string) => {
     const c = s.cells.get(key);
     return c && (
@@ -212,7 +213,23 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
       </header>
       <div className="why">
         {cell.failed.map((text, i) => <p key={i} className="fail"><Icon name="alert" /> {text}</p>)}
-        {cell.failed.length > 0 && <p>One or more numbers in this calculation may be wrong. Compare with the source.</p>}
+        {cell.fix && (
+          <div className="fix">
+            <p>The failed check would pass if this were <b className="num">{cell.fix}</b>, not <b className="num">{cell.value}</b>.
+              Look at the source. If it also says {cell.value}, the mistake is in the document, so keep the number as it is.</p>
+            {!item.reviewed && <button type="button" className="btn" disabled={saving} onClick={() => onSave(cell.fix!)}>Use {cell.fix}</button>}
+          </div>
+        )}
+        {cell.failed.length > 0 && !cell.fix && <p>One or more numbers in this calculation may be wrong. Compare with the source.</p>}
+        {causes.length > 0 && (
+          <div className="proof">
+            <p>{causes[0].likely ? "Compare this number with the source first:" : "Any one of these changes would explain the difference. Compare them with the source:"}</p>
+            <ul>{(causes[0].likely ? causes.slice(0, 1) : causes).map((x) => (
+              <li key={`${x.key} ${x.to}`}><button type="button" className="text-btn" onClick={() => onSelect(x.key)}>{s.cells.get(x.key)?.where}</button>
+                <span className="num">{x.from} → {x.to}?</span></li>
+            ))}</ul>
+          </div>
+        )}
         {cell.low !== null && <p className="warn"><Icon name="eye" /> Hard to read ({Math.round(cell.low * 100)}% reading confidence).</p>}
         {cell.unusual.map((text, i) => <p key={i} className="warn"><Icon name="spike" /> {text} Unusual values can be correct.</p>)}
         {cell.original !== null && <p><Icon name="pencil" /> Corrected. It was first read as <b className="num">{cell.original || "nothing"}</b>.</p>}
@@ -258,16 +275,28 @@ function cropOf(item: Item, image: { w: number; h: number } | null): [number, nu
   return [Math.max(0, box[0] - 0.06), Math.max(0, box[1] - 0.1), Math.min(1, box[2] + 0.06), Math.min(1, box[3] + below)];
 }
 
-export function SourcePane({ item, image, name }: { item: Item; image: string | undefined; name: string }) {
+export function SourcePane({ item, image, name, marks = [] }: {
+  item: Item; image: string | undefined; name: string; marks?: Mark[];
+}) {
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [whole, setWhole] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [tall, setTall] = useState(false);
   const ref = useRef<HTMLImageElement>(null);
+  const paperRef = useRef<HTMLDivElement>(null);
   const measure = () => {
     const el = ref.current;
     if (el?.complete && el.naturalWidth) setSize({ w: el.naturalWidth, h: el.naturalHeight });
   };
+  // Keep the selected number's outline in view when the picture is zoomed or scrolled.
+  const chosen = marks.find((m) => m.selected)?.key;
+  useEffect(() => {
+    const paper = paperRef.current, mark = paper?.querySelector<HTMLElement>(".spot.on");
+    if (!paper || !mark) return;
+    const p = paper.getBoundingClientRect(), m = mark.getBoundingClientRect();
+    if (m.top < p.top || m.bottom > p.bottom) paper.scrollTop += m.top - p.top - p.height / 2;
+    if (m.left < p.left || m.right > p.right) paper.scrollLeft += m.left - p.left - p.width / 2;
+  }, [chosen, zoom, whole, size]);
   useEffect(measure, [image]);                       // it may have loaded before React attached onLoad
   if (!image) return <div className="source"><p className="empty">No picture of this page was saved.</p></div>;
 
@@ -286,14 +315,27 @@ export function SourcePane({ item, image, name }: { item: Item; image: string | 
             aria-pressed={tall} onClick={() => setTall(!tall)}><Icon name="expand" /></button>
         </div>
       </header>
-      <div className="paper" tabIndex={0} role="region" aria-label="Source page picture, scrollable">
+      <div ref={paperRef} className="paper" tabIndex={0} role="region" aria-label="Source page picture, scrollable">
         <div style={{ position: "relative", overflow: "hidden", width: `${zoom * 100}%`,
           aspectRatio: size ? `${(x1 - x0) * size.w} / ${(y1 - y0) * size.h}` : undefined }}>
           <img ref={ref} src={image} onLoad={measure} alt={`Page ${item.page} of ${name}`}
             style={size ? { position: "absolute", maxWidth: "none", width: `${100 / (x1 - x0)}%`,
               left: `${(-x0 / (x1 - x0)) * 100}%`, top: `${(-y0 / (y1 - y0)) * 100}%` } : undefined} />
+          {size && marks.map(({ key, box, tone, selected }) => (
+            <i key={key} aria-hidden="true" data-tone={tone ?? undefined} className={`spot${selected ? " on" : ""}`} style={{
+              left: `${((box[0] - x0) / (x1 - x0)) * 100}%`, top: `${((box[1] - y0) / (y1 - y0)) * 100}%`,
+              width: `${((box[2] - box[0]) / (x1 - x0)) * 100}%`, height: `${((box[3] - box[1]) / (y1 - y0)) * 100}%` }} />
+          ))}
         </div>
       </div>
+      {marks.length > 0 && (
+        <p className="legend">
+          {marks.some((m) => m.tone === "fail") && <span><i className="spot" data-tone="fail" aria-hidden="true" /> Check fails here</span>}
+          {marks.some((m) => m.tone === "fix") && <span><i className="spot" data-tone="fix" aria-hidden="true" /> Compare this number</span>}
+          {marks.some((m) => m.tone === "used") && <span><i className="spot" data-tone="used" aria-hidden="true" /> Used by the selected total</span>}
+          {chosen && <span><i className="spot on" aria-hidden="true" /> Selected</span>}
+        </p>
+      )}
     </section>
   );
 }
@@ -370,6 +412,7 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
 
   // `key` on Bench resets all of this when another table is opened.
   const cell = selected ? s.cells.get(selected) : undefined;
+  const marks = useMemo(() => pageMarks(item, s, selected), [item, s, selected]);
   const focusCell = (key: string) =>
     requestAnimationFrame(() => {
       const el = tableRef.current?.querySelector<HTMLElement>(`[data-key="${key}"]`);
@@ -455,7 +498,7 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
       <Problems s={s} selected={selected} onSelect={open} />
 
       <div className="panes">
-        {sourceOpen && <SourcePane item={item} image={doc.page_images[String(item.page)]} name={doc.name} />}
+        {sourceOpen && <SourcePane item={item} image={doc.page_images[String(item.page)]} name={doc.name} marks={marks} />}
         <section className="data" aria-label="Table">
           <header>
             <h2>{tableName(item, index)}</h2>

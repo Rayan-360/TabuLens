@@ -316,13 +316,15 @@ def _check(cells: list[list[str]], conf: list[list[float]], layout: Layout) -> t
         lbl = cells[i][layout.label_col] if layout.label_col < len(cells[i]) else ""
         return f"'{lbl.strip()}' was read with low confidence ({p:.0%}), so it is the likely misread"
 
-    def add_issue(r: Row, c: int, kind: str, expected: float, rule: str, used: list[int]):
+    def add_issue(r: Row, c: int, kind: str, expected: float, rule: str, used: list[int],
+                  involved: list[tuple[int, int]] | None = None):
         actual = r.vals[c]
         col = layout.col_names.get(c, f"column {c + 1}")
         msg = (f"'{r.label or 'Unlabelled total'}' ({col}) should be {_fmt(expected)} "
                f"({rule}), but extracted {_fmt(actual)}.")
         issue = {"location": f"cell[{r.idx}][{c}]", "row": r.idx, "col": c, "kind": kind,
-                 "expected": round(expected, 2), "actual": actual, "message": msg}
+                 "expected": round(expected, 2), "actual": actual, "message": msg,
+                 "cells": [list(x) for x in involved or sorted({(i, c) for i in [*used, r.idx]})]}
         s = suspect(used, c, r.idx)
         if s:
             issue["suspect"] = s
@@ -377,7 +379,9 @@ def _check(cells: list[list[str]], conf: list[list[float]], layout: Layout) -> t
                 pool = [cd for cd in cands if cd[3] == established] or cands
                 rule, expected, used, _ = min(pool, key=lambda cd: abs(cd[1] - r.vals[c]))
                 checks.append({"row": r.idx, "col": c, "rule": rule, "ok": False})
-                add_issue(r, c, "total", expected, rule, used)
+                # Any number that a version of this pattern adds up may be the misread one.
+                near = sorted({(i, c) for cd in pool for i in cd[2]} | {(r.idx, c)})
+                add_issue(r, c, "total", expected, rule, used, near)
 
     # 3. accounting identity: Total assets = Total liabilities and equity
     def find(pred):
@@ -419,7 +423,8 @@ def _check(cells: list[list[str]], conf: list[list[float]], layout: Layout) -> t
         for r, expected, ok in results:
             checks.append({"row": r.idx, "col": c, "rule": "row total across columns", "ok": ok})
             if not ok and (r.idx, c) not in corrected:
-                add_issue(r, c, "row_total", expected, "sum across the row", [r.idx])
+                add_issue(r, c, "row_total", expected, "sum across the row", [r.idx],
+                          sorted((r.idx, o) for o in [*others, c]))
 
     # 4b. a share-of-total "%" column adds up to 100. Only when the table itself says so
     #     (a total row of ~100%): a "% change" column has no such row and never adds up.
@@ -436,7 +441,7 @@ def _check(cells: list[list[str]], conf: list[list[float]], layout: Layout) -> t
             if not ok:
                 col = layout.col_names[c]
                 issues.append({"location": f"col[{c}]", "row": details[-1].idx, "col": c, "kind": "percent",
-                               "expected": 100, "actual": round(s, 2),
+                               "expected": 100, "actual": round(s, 2), "cells": [[r.idx, c] for r in details],
                                "message": f"The {col} column adds up to {s:g}%, not 100%."})
 
     return issues, checks
@@ -453,7 +458,8 @@ def validate(table: dict) -> dict:
     """table = {"cells": [[str]], "confidence": [[float]] (optional)}.
 
     Returns {"status": "ok"|"error", "issues": [...], "checks": [...], "layout": {...}}
-      issue = {location, row, col, kind, expected, actual, message, suspect?}
+      issue = {location, row, col, kind, expected, actual, message, cells, suspect?}
+              cells = [row, col] of every number the failed check used (see suggest.py)
       check = {row, col, rule, ok}
     """
     cells = table.get("cells", [])

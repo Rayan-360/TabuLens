@@ -414,6 +414,19 @@ dialog .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap
 .evidence header strong { font-size: 18px; font-weight: 600; }
 .why, .proof { display: grid; gap: 6px; }
 .why { max-width: 72ch; }
+/* Outlines on the source picture. The page is always white paper, so these colours don't follow the theme. */
+.spot { --ink: #1d1d1f; position: absolute; box-sizing: content-box; margin: -4px 0 0 -5px; padding: 2px 3px; border: 2px solid var(--ink); border-radius: 4px; pointer-events: none; }
+.spot[data-tone="fail"] { --ink: #d3261b; }
+.spot[data-tone="fix"] { --ink: #a65a00; border-style: dashed; }
+.spot[data-tone="used"] { border-width: 0 0 2px; border-radius: 0; margin: -2px 0 0 -3px; }
+.spot.on { background: rgb(255 214 10 / .34); mix-blend-mode: multiply; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 10px 14px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 13px; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend .spot { position: static; display: block; width: 14px; height: 7px; margin: 0; padding: 0; mix-blend-mode: normal; }
+.legend .spot:not([data-tone="fail"], [data-tone="fix"]) { --ink: currentColor; }
+.fix { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--card); background: var(--active); }
+.fix p { flex: 1 1 28ch; }
+.fix b { white-space: nowrap; }
 .proof ul { display: grid; max-width: 440px; padding-left: 22px; }
 .proof li { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
 .notice { max-width: 72ch; padding-left: 12px; border-left: 1px solid var(--mark); }

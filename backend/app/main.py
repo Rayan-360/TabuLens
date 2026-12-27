@@ -11,7 +11,7 @@ POST   /ask                       {"question", "document_id"?}: find saved numbe
 
 A document is {"id", "name", "created_at", "pages_total", "pages_read", "page_images", "items"};
 an item is    {"id", "version", "page", "table", "validation", "review", "analytics",
-               "corrections", "reviewed", "reviewed_at"}.
+               "suggestions", "corrections", "reviewed", "reviewed_at"}.
 An out-of-date "version" gets 409: the table changed since the client loaded it.
 
 Extractor is chosen by the EXTRACTOR env var:
@@ -42,7 +42,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.core import analytics, ask, corrections, document, reasoner, review, store, table_reasoner
+from app.core import analytics, ask, corrections, document, reasoner, review, store, suggest, table_reasoner
 
 load_dotenv()  # reads backend/.env
 
@@ -93,7 +93,7 @@ def _conflict(_request: Request, e: store.Conflict):
 # ---------------------------------------------------------------- reading and checking
 
 def _assess(table: dict) -> dict:
-    """Everything computed from a table: checks, review status, anomalies and insights.
+    """Everything computed from a table: checks, review status, anomalies, insights and suggested corrections.
 
     Used for a fresh extraction AND after a correction, so none of it can go stale.
     """
@@ -101,7 +101,8 @@ def _assess(table: dict) -> dict:
     check = table_reasoner.validate if table.get("kind") == "generic" else reasoner.validate
     validation = check(table)
     rev = review.assess(table, validation)
-    return {"validation": validation, "review": rev, "analytics": analytics.analyse_table(table, rev)}
+    return {"validation": validation, "review": rev, "analytics": analytics.analyse_table(table, rev),
+            "suggestions": suggest.suggest(table, validation)}
 
 
 def _read(data: bytes, mime: str) -> dict:

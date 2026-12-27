@@ -45,6 +45,8 @@ def main() -> None:
     # Correct -> re-checked and saved. Bad input and old versions change nothing.
     row = next(i for i, r in enumerate(item["table"]["cells"]) if r[0].upper().startswith("INVENTOR"))
     url = f"/tables/{item['id']}"
+    # The failed check comes with a suggestion, which is saved but not applied.
+    assert [(x["key"], x["from"], x["to"]) for x in item["suggestions"] if x["likely"]] == [(f"{row}:1", "1,680", "1,860")], item["suggestions"]
 
     def correct(version=1, key=f"{row}:1", value="1,860"):
         return c.post(f"{url}/corrections", json={"version": version, "key": key, "value": value})
@@ -53,7 +55,7 @@ def main() -> None:
         code(correct(**bad), 422)
     assert c.get(f"/documents/{doc['id']}").json() == doc
     fixed = code(correct(), 200).json()
-    assert fixed["validation"]["status"] == "ok" and fixed["version"] == 2 and not fixed["reviewed"]
+    assert fixed["validation"]["status"] == "ok" and fixed["version"] == 2 and not fixed["reviewed"] and fixed["suggestions"] == []
     assert [(x["from"], x["to"]) for x in fixed["corrections"]] == [("1,680", "1,860")]
     assert len(c.get("/documents").json()[0]["waiting"]) == 1                   # passes, but not signed off
     s = c.get("/documents").json()[0]["summaries"]

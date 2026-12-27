@@ -309,6 +309,7 @@ def clean_cell(text: str) -> str:
 
       'S 1,852' / 'S: 1,571' -> '$ 1,852'      ('$' read as 'S')
       'L573' / '(127L)'      -> '1573' / '(1271)'   (1 read as L/I/l, 0 as O)
+      '.83,472' -> '83,472'                  (a leftover leader dot: no decimal point stands there)
       '... $15.120' / '1,590.013' -> '... $15,120' / '1,590,013'   (thousands comma read as a dot)
     """
     t = text.strip()
@@ -318,6 +319,7 @@ def clean_cell(text: str) -> str:
         return t                                                  # a text cell, e.g. "Level 1:"
     t = re.sub(r"^[Ss][:.;]?\s*(?=[(\d])", "$ ", t)
     t = re.sub(r"(?<=[\d,(])[lLIi|Oo]+|[lLIi|Oo]+(?=[\d,)])", lambda m: m.group().translate(_LOOKALIKE), t)
+    t = re.sub(r"^([$(\s]*)\.\s?(?=\d{1,3}(?:,\d{3})+(?!\d))", r"\1", t)
     return _THOUSANDS_RE.sub(lambda m: m.group().replace(".", ","), t)
 
 
@@ -511,23 +513,41 @@ def _split_number_rows(grid: list[list[list[CellLine]]]) -> list[list[list[CellL
     return out
 
 
+
+
+def _tight(ink, x0: float, y0: float, x1: float, y1: float) -> list[int] | None:
+    """The smallest box round the text inside this one. None when there is no text."""
+    x0, y0 = max(0, int(x0)), max(0, int(y0))
+    part = ink[y0:int(y1), x0:int(x1)]
+    down, across = part.any(axis=1).nonzero()[0], part.any(axis=0).nonzero()[0]
+    if not len(down):
+        return None
+    return [x0 + int(across[0]), y0 + int(down[0]), x0 + int(across[-1]) + 1, y0 + int(down[-1]) + 1]
+
+
 TextFn = Callable[[tuple[float, float, float, float]], "str | None"]
 
 
 def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
-               offset: tuple[float, float] = (0, 0)) -> tuple[list[list[str]], list[list[float]], bool]:
-    """Table crop -> (cells, confidence, is the text too small?): structure recognition + the text of every cell.
+               offset: tuple[float, float] = (0, 0)) -> dict:
+    """Table crop -> {"cells", "confidence", "boxes", "small_text"}: its structure and the text of every cell.
 
     text_fn(box in page-image pixels) returns a digital PDF's own text for that box;
     offset is the crop's top-left corner in the page image. Without text_fn, cells are OCR'd.
+    boxes[row][column] is where the text stands, in page-image pixels, or None for an empty cell.
     """
+    def result(cells, conf, boxes, small=False):
+        ox, oy = offset
+        moved = [[b and [b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy] for b in row] for row in boxes]
+        return {"cells": cells, "confidence": conf, "boxes": moved, "small_text": small}
+
     _, struct, _, _ = _models()
     parts = _run_detr(struct, crop, _STRUCT_TF, STRUCT_THRESHOLD)
     rows = _dedupe([p for p in parts if p.label == "table row"], "y")
     cols = _dedupe([p for p in parts if p.label == "table column"], "x")
 
     if not rows or not cols:
-        return [["" for _ in cols] for _ in rows], [[1.0 for _ in cols] for _ in rows], False
+        return result(*([[blank for _ in cols] for _ in rows] for blank in ("", 1.0, None)))
 
     ink = _table_ink(crop, statistics.median(row.y1 - row.y0 for row in rows))
     spans = [(max(0, int(col.x0)), min(crop.width, int(col.x1))) for col in cols]
@@ -542,7 +562,9 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
         ox, oy = offset
         cells = [[text_fn((col.x0 + ox, y0 + oy, col.x1 + ox, y1 + oy)) or ""
                   if col.x1 - col.x0 >= 4 and y1 - y0 >= 4 else "" for col in cols] for y0, y1 in row_spans]
-        return cells, [[1.0 for _ in cols] for _ in cells], False
+        boxes = [[_tight(ink, a, y0, b, y1) if text else None for (a, b), text in zip(spans, row)]
+                 for (y0, y1), row in zip(row_spans, cells)]
+        return result(cells, [[1.0 for _ in cols] for _ in cells], boxes)
 
     pictures, owners = [], []                                    # owner: (row, column, top, bottom)
     kept = set()
@@ -577,7 +599,9 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
     grid = _split_number_rows([row for r, row in enumerate(grid) if r in kept])
     cells = [[clean_cell(" ".join(l[2] for l in cell if l[2])) for cell in row] for row in grid]
     conf = [[min((l[3] for l in cell), default=1.0) for cell in row] for row in grid]
-    return cells, conf, small
+    boxes = [[_tight(ink, x0, min(l[0] for l in cell), x1, max(l[1] for l in cell)) if text else None
+              for (x0, x1), cell, text in zip(spans, row, texts)] for row, texts in zip(grid, cells)]
+    return result(cells, conf, boxes, small)
 
 
 # ---------------------------------------------------------------- public API
@@ -585,11 +609,10 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
 def read_table(image: Image.Image) -> dict:
     """An image that is already just the table (e.g. FinTabNet crops): skip detection.
 
-    Returns {"cells", "confidence", "small_text"}, the same as one entry of extract_tables().
+    Returns {"cells", "confidence", "boxes", "small_text"}, the same as one entry of extract_tables().
     """
     crop = ImageOps.expand(image.convert("RGB"), border=TABLE_PAD, fill="white")
-    cells, conf, small = _read_crop(crop)
-    return {"cells": cells, "confidence": conf, "small_text": small}
+    return _read_crop(crop, offset=(-TABLE_PAD, -TABLE_PAD))
 
 
 def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[dict]:
@@ -602,6 +625,7 @@ def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[di
       "score": float,                    # table detection confidence
       "cells": [[str, ...], ...],        # rows x columns
       "confidence": [[float, ...], ...], # per cell: TrOCR confidence, 1.0 for PDF text / blank
+      "boxes": [[[x0, y0, x1, y1] | None, ...], ...],   # where each cell's text stands, page pixels
       "small_text": bool,                # letters too small to read reliably
       "source": "pdf-text" | "ocr",
     }
@@ -616,14 +640,11 @@ def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[di
         x0, y0 = max(0, t.x0 - TABLE_PAD), max(0, t.y0 - TABLE_PAD)
         x1, y1 = min(image.width, t.x1 + TABLE_PAD), min(image.height, t.y1 + TABLE_PAD)
         crop = image.crop((x0, y0, x1, y1))
-        cells, conf, small = _read_crop(crop, text_fn, (x0, y0))
 
         results.append({
             "bbox": [round(v) for v in (t.x0, t.y0, t.x1, t.y1)],
             "score": round(t.score, 3),
-            "cells": cells,
-            "confidence": conf,
-            "small_text": small,
+            **_read_crop(crop, text_fn, (x0, y0)),
             "source": "ocr" if text_fn is None else "pdf-text",
         })
     return results
@@ -652,7 +673,7 @@ def extract_lines_below(image: Image.Image, table_bbox: list[int],
     model), split each line into segments at wide horizontal gaps (label vs.
     value), and TrOCR every segment.
 
-    Returns [[{"text", "confidence", "x0"}, ...], ...], one list per line, top to bottom.
+    Returns [[{"text", "confidence", "x0", "box"}, ...], ...], one list per line, top to bottom.
     """
     import numpy as np
 
@@ -678,7 +699,8 @@ def extract_lines_below(image: Image.Image, table_bbox: list[int],
         lines.append([(sx0, ly0, sx1, ly1) for sx0, sx1 in segs])
 
     if text_fn is not None:                               # digital PDF: exact text, no OCR
-        return [[{"text": text_fn((x0 + a, y0 + b, x0 + c, y0 + d)) or "", "confidence": 1.0, "x0": x0 + a}
+        return [[{"text": text_fn((x0 + a, y0 + b, x0 + c, y0 + d)) or "", "confidence": 1.0, "x0": x0 + a,
+                  "box": [x0 + a, y0 + b, x0 + c, y0 + d]}
                  for a, b, c, d in line] for line in lines]
 
     if not lines:
@@ -694,7 +716,8 @@ def extract_lines_below(image: Image.Image, table_bbox: list[int],
         row = []
         for box in line:
             text, conf = next(texts)
-            row.append({"text": text, "confidence": conf, "x0": x0 + box[0]})
+            row.append({"text": text, "confidence": conf, "x0": x0 + box[0],
+                        "box": [x0 + box[0], y0 + box[1], x0 + box[2], y0 + box[3]]})
         out.append(row)
     return out
 

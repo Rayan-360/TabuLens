@@ -33,15 +33,20 @@ def _structure(raw: dict, page: document.Page, lines: list[list[dict]]) -> dict:
         out["kind"] = "invoice"
         out["_raw"] = {"cells": raw["cells"], "totals_lines": [[s["text"] for s in l] for l in lines]}
     else:
-        out = {"kind": "generic", "cells": raw["cells"], "confidence": raw["confidence"]}
+        out = {"kind": "generic", "cells": raw["cells"], "confidence": raw["confidence"],
+               "boxes": {f"{r}:{c}": b for r, row in enumerate(raw["boxes"]) for c, b in enumerate(row) if b}}
     out["_provider"] = PROVIDER
     out["source"] = raw["source"]
     out["bbox"] = raw["bbox"]
     if raw.get("small_text"):
         out["small_text"] = True
     # As fractions of the page: previews are resized, so pixel positions would not fit them.
-    (x0, y0, x1, y1), (w, h) = raw["bbox"], page.image.size
-    out["bbox_norm"] = [round(max(0.0, min(1.0, v)), 4) for v in (x0 / w, y0 / h, x1 / w, y1 / h)]
+    w, h = page.image.size
+
+    def fractions(box):
+        return [round(max(0.0, min(1.0, v / size)), 4) for v, size in zip(box, (w, h, w, h))]
+    out["bbox_norm"] = fractions(raw["bbox"])
+    out["boxes"] = {key: fractions(box) for key, box in out["boxes"].items()}      # key as in corrections.py
     return out
 
 

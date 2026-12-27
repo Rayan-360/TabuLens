@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { askQuestion, getDocument } from "@/lib/api";
-import { tableState } from "@/lib/status";
+import { pageMarks, tableState } from "@/lib/status";
 import type { AskResult, Doc, DocSummary, Fact } from "@/lib/types";
 import { SourcePane, gridOf, shown } from "./bench";
 import { Icon, Skeleton, transition } from "./components";
@@ -100,7 +100,8 @@ function Origin({ fact }: { fact: Fact }) {
           </table>
         </div>
       </section>
-      <SourcePane key={item.id} item={item} image={doc.page_images[String(item.page)]} name={doc.name} />
+      <SourcePane key={item.id} item={item} image={doc.page_images[String(item.page)]} name={doc.name}
+        marks={pageMarks(item, view.s, fact.key).filter((m) => m.selected)} />
     </div>
   );
 }

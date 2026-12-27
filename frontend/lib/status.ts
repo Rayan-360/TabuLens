@@ -12,7 +12,7 @@
 // passing checks that record no rows (Assets = Liabilities + Equity, totals across a
 // row), only the total itself is counted. The count can be too low, never too high.
 
-import type { InvoiceTable, Item, TableSummary } from "./types";
+import type { InvoiceTable, Item, Suggestion, TableSummary } from "./types";
 
 export type Tone = "fail" | "warn" | "plain";
 
@@ -25,6 +25,8 @@ export interface CellState {
   value: string;                // "" when nothing was read
   covered: boolean;             // recorded in a passing check
   failed: string[];             // failed checks reported at this number
+  causes: Suggestion[];         // misreadings that would explain them, best first
+  fix: string | null;           // a likely better reading of this number
   low: number | null;           // reading confidence (0-1) when it is low
   unusual: string[];
   original: string | null;      // the value as first read, when a person changed it
@@ -61,7 +63,7 @@ const MONTH = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/
 const isNumber = (s: string) => /\d/.test(s) && !MONTH.test(s);
 
 function blank(key: string, where: string, value: string): CellState {
-  return { key, where, value, covered: false, failed: [], low: null, unusual: [], original: null, proofs: [], usedBy: [] };
+  return { key, where, value, covered: false, failed: [], causes: [], fix: null, low: null, unusual: [], original: null, proofs: [], usedBy: [] };
 }
 
 /** Failures, hard-to-read numbers and unusual values, each listed once. */
@@ -210,11 +212,36 @@ function invoiceState(item: Item): TableState {
 
 export function tableState(item: Item): TableState {
   const s = item.table.kind === "generic" ? genericState(item) : invoiceState(item);
+  for (const x of item.suggestions || []) {
+    const problem = s.problems.find((p) => p.id === `failed-${x.issue}`);
+    const cell = s.cells.get(x.key);
+    if (!problem || !cell) continue;
+    if (problem.key) s.cells.get(problem.key)!.causes.push(x);
+    if (x.likely) {
+      cell.fix = x.to;
+      problem.text += ` It would pass if ${cell.where} were ${x.to}, not ${x.from}.`;
+      problem.key = x.key;                 // open the number to correct, not the total that failed
+    }
+  }
   if (item.table.small_text) {
     s.problems.splice(s.failed, 0, { id: "small-text", kind: "low", key: null,
       text: "The text in this picture is very small, so many numbers may be wrong. Try a larger picture." });
   }
   return s;
+}
+
+/** An outline on the picture of the page. */
+export interface Mark { key: string; box: number[]; tone: "fail" | "fix" | "used" | null; selected: boolean }
+
+/** Failed totals and numbers to compare are always outlined; the selected number and what it adds up, on top. */
+export function pageMarks(item: Item, s: TableState, selected: string | null): Mark[] {
+  const uses = new Set(selected ? s.cells.get(selected)?.proofs.flatMap((p) => p.uses || []) : []);
+  return Object.entries(item.table.boxes || {}).flatMap(([key, box]) => {
+    const cell = s.cells.get(key);
+    if (!cell || box.length !== 4) return [];
+    const tone = cell.failed.length ? "fail" : cell.fix ? "fix" : uses.has(key) ? "used" : null;
+    return tone || key === selected ? [{ key, box, tone, selected: key === selected } as Mark] : [];
+  });
 }
 
 /** Should this number look different from the ones in passing checks? Never when the count is unknown. */

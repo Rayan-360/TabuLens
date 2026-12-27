@@ -100,6 +100,15 @@ export interface Analytics {
   insights: Insight[];
 }
 
+/** Another reading of one number that would make a failed check pass. Never applied by itself. */
+export interface Suggestion {
+  issue: number;        // position of the failed check in validation.issues
+  key: string;          // which number
+  from: string;
+  to: string;
+  likely: boolean;      // stands out from the other explanations; still has to be compared with the source
+}
+
 /** One correction a reviewer made. */
 export interface Correction {
   key: string;      // which cell: "r:c" (generic) or "line:i:field" / "total:field" (invoice)
@@ -118,10 +127,13 @@ export interface Item {
     /** The table's place on its page: pixels of the full-size page, and fractions of the page. */
     bbox?: number[];
     bbox_norm?: number[];
+    /** Where each number stands on the page, as fractions, by correction key. Missing on older tables. */
+    boxes?: Record<string, number[]>;
   };
   validation: Validation;
   review: Review;
   analytics: Analytics;
+  suggestions?: Suggestion[];   // missing on tables saved before suggestions existed
   corrections: Correction[];
   reviewed: boolean;
   reviewed_at: string | null;

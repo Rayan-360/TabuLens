@@ -1,7 +1,7 @@
 // Run from frontend/ (Node 22.18+ reads the TypeScript directly):  node --test lib/status.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cellLabel, changeText, coverageText, findings, signOffText, tableState } from "./status.ts";
+import { cellLabel, changeText, coverageText, findings, pageMarks, signOffText, tableState } from "./status.ts";
 
 const item = (table, validation, extra = {}) => ({
   id: "t", version: 1, page: 1, table, reviewed: false, reviewed_at: null, corrections: [],
@@ -158,4 +158,31 @@ test("very small text is a warning about the whole table, after the failed check
   t.table = { ...t.table, small_text: true };
   const [p] = tableState(t).problems;
   assert.ok(p.key === null && p.kind === "low" && p.text.includes("very small"));
+});
+
+test("a likely fix points at the misread number, an unsure one only lists what to check", () => {
+  const validation = { checks: [], issues: [{ row: 3, col: 1, location: "cell[3][1]", kind: "total", message: "Total should be 40." }] };
+  const fix = { issue: 0, key: "1:1", from: "10", to: "1.0", likely: true };
+  let s = tableState(generic(validation, { suggestions: [fix] }));
+  assert.equal(s.problems[0].key, "1:1");
+  assert.ok(s.problems[0].text.endsWith("It would pass if Cash · 2025 were 1.0, not 10."));
+  assert.equal(s.cells.get("1:1").fix, "1.0");
+  assert.deepEqual(s.cells.get("3:1").causes, [fix]);
+  s = tableState(generic(validation, { suggestions: [{ ...fix, likely: false }] }));
+  assert.equal(s.problems[0].key, "3:1");
+  assert.equal(s.cells.get("1:1").fix, null);
+  assert.equal(s.cells.get("3:1").causes.length, 1);
+  assert.equal(tableState(generic(validation)).cells.get("3:1").causes.length, 0);      // saved before suggestions
+});
+
+test("the page outlines what fails, what to compare, and the selection with the rows it adds", () => {
+  const boxes = Object.fromEntries(["1:1", "2:1", "3:1", "3:2", "1:2"].map((k) => [k, [0.1, 0.1, 0.2, 0.2]]));
+  const t = generic({ checks: [pass(2)], issues: [{ row: 3, col: 1, location: "cell[3][1]", kind: "total", message: "Wrong." }] },
+    { suggestions: [{ issue: 0, key: "1:1", from: "10", to: "1.0", likely: true }] });
+  const marks = (selected) => Object.fromEntries(pageMarks(t, tableState(t), selected).map((m) => [m.key, `${m.tone}${m.selected ? "*" : ""}`]));
+  assert.deepEqual(marks(null), {});                                       // saved before positions were kept
+  t.table = { ...t.table, boxes };
+  assert.deepEqual(marks(null), { "1:1": "fix", "3:1": "fail" });
+  assert.deepEqual(marks("3:2"), { "1:1": "fix", "3:1": "fail", "3:2": "null*", "1:2": "used" });
+  assert.equal(marks("3:1")["3:1"], "fail*");
 });

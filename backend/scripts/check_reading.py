@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from app.core.tatr_extractor import Box, _column_lines, _split_number_rows, _table_ink, _voted_rows
+from app.core.tatr_extractor import clean_cell, _tight, Box, _column_lines, _split_number_rows, _table_ink, _voted_rows
 from app.core.tatr_extractor import _line_pictures as line_pictures  # noqa: E402
 
 
@@ -121,6 +121,10 @@ d.rectangle((210, 15, 218, 16), fill="black")
 mask = _table_ink(im, 30)
 assert not mask[30:32].any() and mask[15:17].any()
 
+# One leftover leader dot before a number with a thousands comma goes; a real decimal stays.
+for raw, clean in ((".83,472", "83,472"), ("$ .1,426", "$ 1,426"), ("(.1,426)", "(1,426)"), (".97", ".97"), ("0.835", "0.835")):
+    assert clean_cell(raw) == clean, (raw, clean_cell(raw))
+
 # Pale text counts as text, on white and on a tinted background; faint picture noise does not.
 for back, text, found in ((255, 0, True), (255, 180, True), (225, 60, True), (255, 235, False)):
     im = Image.new("RGB", (80, 30), (back,) * 3)
@@ -160,4 +164,11 @@ for same in ((["Net cash from", "operations"], ["1,200"]), (["Year ended", "Dece
              (["A", "B"], ["1", "2"], ["7"]), (["1", "2"], ["Rent"])):
     assert split(*same) == [[list(c) for c in same]]
 
+
+# A number's box fits its own text, wherever the cell is.
+page = Image.new("RGB", (200, 60), "white")
+ImageDraw.Draw(page).rectangle((120, 20, 139, 31), fill="black")
+ink = _table_ink(page, 30)
+assert _tight(ink, 100, 10, 190, 50) == [120, 20, 140, 32], _tight(ink, 100, 10, 190, 50)
+assert _tight(ink, 0, 0, 90, 60) is None
 print("reading: all checks passed")

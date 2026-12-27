@@ -6,7 +6,7 @@ TABULENS_DB. It is NOT encrypted and is kept out of git.
 
   documents    the uploaded file, its page previews and details
   tables       `original` (as extracted, never changed), `current` (with corrections),
-               and the assessment (checks, review status, analytics) of `current`
+               and the assessment (checks, review status, analytics, suggestions) of `current`
   corrections  append-only log of every edit, including ones later undone
 
 `version` goes up on every change. A change made against an older version is refused
@@ -189,7 +189,7 @@ def save_document(name: str, data: bytes, doc: dict) -> str:
                      json.dumps(doc["page_images"]), _now()))
         for i, it in enumerate(doc["items"]):
             table = json.dumps(it["table"])
-            assessment = json.dumps({k: it[k] for k in ("validation", "review", "analytics")})
+            assessment = json.dumps({k: v for k, v in it.items() if k not in ("page", "table")})
             con.execute("INSERT INTO tables (id, document_id, position, page, original, current, assessment) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (uuid.uuid4().hex, document_id, i, it["page"], table, table, assessment))

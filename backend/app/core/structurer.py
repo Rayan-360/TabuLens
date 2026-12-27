@@ -92,9 +92,13 @@ def is_invoice_table(table: dict) -> bool:
     return False
 
 
-def structure_line_items(table: dict) -> tuple[list[dict], list[list[str]]]:
-    """Return (line_items, rows_that_look_like_totals)."""
+def structure_line_items(table: dict) -> tuple[list[dict], list[list[dict]]]:
+    """Return (line_items, rows_that_look_like_totals as segments, see structure_totals).
+
+    A line item's "boxes" say where its numbers stand on the page, when the table knows.
+    """
     cells, conf = table.get("cells", []), table.get("confidence", [])
+    boxes = table.get("boxes") or [[None] * len(row) for row in cells]
     if not cells:
         return [], []
 
@@ -109,7 +113,7 @@ def structure_line_items(table: dict) -> tuple[list[dict], list[list[str]]]:
     start = 0 if header_idx is None else header_idx + 1
 
     items, total_rows = [], []
-    for row, crow in zip(cells[start:], conf[start:]):
+    for row, crow, brow in zip(cells[start:], conf[start:], boxes[start:]):
         def get(field):
             c = roles.get(field)
             return (row[c], crow[c]) if c is not None and c < len(row) else ("", 0.0)
@@ -121,7 +125,8 @@ def structure_line_items(table: dict) -> tuple[list[dict], list[list[str]]]:
 
         # Some tables put Subtotal / Total rows inside the table itself.
         if _total_kind(desc) or (not desc and _total_kind(" ".join(row))):
-            total_rows.append(row)
+            # The value is the last numeric cell.
+            total_rows.append([{"text": t, "confidence": 1.0, "x0": 0, "box": b} for t, b in zip(row, brow) if t])
             continue
 
         qty, price, total = parse_number(qty_t), parse_number(price_t), parse_number(total_t)
@@ -140,6 +145,8 @@ def structure_line_items(table: dict) -> tuple[list[dict], list[list[str]]]:
                 "unit_price": price_c if price is not None else 0.0,
                 "line_total": total_c if total is not None else 0.0,
             },
+            "boxes": {f: brow[roles[f]] for f in ("qty", "unit_price", "line_total")
+                      if roles.get(f, len(brow)) < len(brow) and brow[roles[f]]},
         })
     return items, total_rows
 
@@ -159,13 +166,13 @@ def _total_kind(label: str) -> str | None:
     return None
 
 
-def structure_totals(lines: list[list[dict]]) -> tuple[dict, dict]:
-    """Totals lines -> ({subtotal, tax, grand_total}, {field: confidence}).
+def structure_totals(lines: list[list[dict]]) -> tuple[dict, dict, dict]:
+    """Totals lines -> ({subtotal, tax, grand_total}, {field: confidence}, {field: box}).
 
     A line is: label segment(s) then a value segment. The value is the LAST segment
     that holds a non-percentage number, so 'Sales Tax 10.00% | 20.35' gives tax=20.35.
     """
-    values, confs = {}, {}
+    values, confs, boxes = {}, {}, {}
     for line in lines:
         if len(line) < 2:
             continue
@@ -178,21 +185,23 @@ def structure_totals(lines: list[list[dict]]) -> tuple[dict, dict]:
         if kind and kind not in values:              # first match wins (e.g. TOTAL before Amount Due)
             values[kind] = parse_number(value_seg["text"])
             confs[kind] = value_seg["confidence"]
-    return values, confs
+            boxes[kind] = value_seg.get("box")
+    return values, confs, boxes
 
 
 # ---------------------------------------------------------------- public API
 
 def structure_invoice(table: dict, totals_lines: list[list[dict]]) -> dict:
     items, total_rows = structure_line_items(table)
-
-    # Totals written inside the table count as lines too (value = last numeric cell).
-    in_table = [[{"text": c, "confidence": 1.0, "x0": 0} for c in row if c] for row in total_rows]
-    values, confs = structure_totals(in_table + totals_lines)
+    values, confs, boxes = structure_totals(total_rows + totals_lines)      # totals inside the table count too
 
     out = {"line_items": items}
     out.update(values)
     out["totals_confidence"] = confs
+    # Where each number stands, under the same keys that corrections use.
+    places = {f"line:{i}:{f}": b for i, item in enumerate(items) for f, b in item.pop("boxes").items()}
+    places.update((f"total:{f}", b) for f, b in boxes.items() if b)
+    out["boxes"] = places
     return out
 
 
@@ -206,13 +215,15 @@ def _self_check() -> None:
     totals = [
         [{"text": "SUBTOTAL", "confidence": 1, "x0": 0}, {"text": "1,120.00", "confidence": 1, "x0": 9}],
         [{"text": "SALES TAX 7.50%", "confidence": 1, "x0": 0}, {"text": "84.00", "confidence": 1, "x0": 9}],
-        [{"text": "TOTAL", "confidence": 1, "x0": 0}, {"text": "1,204.00", "confidence": 0.95, "x0": 9}],
+        [{"text": "TOTAL", "confidence": 1, "x0": 0}, {"text": "1,204.00", "confidence": 0.95, "x0": 9, "box": [5, 6, 7, 8]}],
     ]
+    table["boxes"] = [[None] * 4, [None] * 4, [[1, 2, 3, 4], None, None, None]]
     inv = structure_invoice(table, totals)
     assert [i["qty"] for i in inv["line_items"]] == [6, 2]
     assert inv["line_items"][1]["line_total"] == 150.0
     assert inv["line_items"][0]["confidence"]["unit_price"] == 0.9
     assert (inv["subtotal"], inv["tax"], inv["grand_total"]) == (1120.0, 84.0, 1204.0)
+    assert inv["boxes"] == {"line:1:qty": [1, 2, 3, 4], "total:grand_total": [5, 6, 7, 8]}, inv["boxes"]
     assert parse_number("(12.50)") == -12.5 and parse_number("$ 54.00") == 54.0
     assert parse_number("$ (299)") == -299 and parse_number("$(1,205)") == -1205
     assert parse_number("_ (0.42)") == -0.42 and parse_number("*** _ ($1,205)") == -1205
