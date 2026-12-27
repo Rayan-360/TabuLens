@@ -52,7 +52,7 @@ _PHRASES = {frozenset(p.split()): lines for phrases, lines in _MEANINGS for p in
 _FILLER = frozenset("company company's companys business firm organisation organization they we them it its our their all any "
                     "total overall much more left there going up down does have has make made list show tell about me us "
                     "remaining currently now still get got compared compare with against this that some of in the a is are "
-                    "say us than did do they've your you".split())
+                    "say us than did do they've your you pay paid".split())
 
 
 def meaning(item: str) -> list[str] | None:

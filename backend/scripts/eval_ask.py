@@ -29,7 +29,7 @@ from difflib import SequenceMatcher
 
 from eval_fintabnet import DEFAULT_DATA, PROJECT, load_gt  # also sets sys.path
 
-from ask_questions import NATURAL_FINAL, NATURAL_TUNE
+from ask_questions import GUARD_FINAL, GUARD_TUNE, NATURAL_FINAL, NATURAL_TUNE
 
 from app.core import analytics, ask, search, table_reasoner
 
@@ -175,6 +175,56 @@ def real_questions(n: int) -> list[tuple[str, list, list[dict]]]:
     return out
 
 
+def removed_rows(final: bool) -> list[tuple[str, list, list[dict]]]:
+    """Ask a real table for a row, before and after that row is taken out of it.
+
+    Harder than asking for another company's row: the lines most like it are still there.
+    A row that means the same as another row of its table would make this unfair, so only
+    names that share no exact word set with another row are used.
+    """
+    ids = (DEFAULT_DATA.parent / "splits" / "dev.txt").read_text(encoding="utf-8").split()
+    rng = random.Random(29)
+    rng.shuffle(ids)
+    ids, out = (ids[500:] if final else ids[:500]), []
+    for tid in ids:
+        cells = load_gt(DEFAULT_DATA / "test" / f"{tid}.xml", DEFAULT_DATA / "words" / f"{tid}_words.json")["cells"]
+        layout = table_reasoner.analyse(cells)
+        years = {layout.col_names[c]: y for y, c in analytics.period_columns(layout, cells)}
+        rows = search.rows_of([search._table(f"{tid}.pdf", {"kind": "generic", "cells": cells})])
+        words = Counter(frozenset(search._words(_clean(r["label"]))) for r in rows)
+        good = [r for r in rows if words[frozenset(search._words(_clean(r["label"])))] == 1
+                and 2 <= len(search._words(_clean(r["label"]))) <= 8 and any(v["column"] in years for v in r["values"])]
+        if len(good) < 4:
+            continue
+        row = rng.choice(good)
+        col = rng.choice([v["column"] for v in row["values"] if v["column"] in years])
+        at = {int(v["key"].split(":")[0]) for v in row["values"]}
+        less = search._table(f"{tid}.pdf", {"kind": "generic", "cells": [c for i, c in enumerate(cells) if i not in at]})
+        q = f"What was {_clean(row['label'])} in {years[col]}?"
+        out += [(q, [(row["label"], col)], [search._table(f"{tid}.pdf", {"kind": "generic", "cells": cells})]), (q, NONE, [less])]
+        if len(out) >= (300 if final else 160):
+            break
+    return out
+
+
+def run_guards(questions: list, tables: list[dict], show: bool) -> dict:
+    good, total, mistakes = Counter(), Counter(), []
+    for kind, q, allowed in questions:
+        r = ask.answer(q, lambda: tables)
+        got = {a["label"] for a in r["answers"]}
+        said = r["message"] + (r["brief"]["note"] if r["brief"] else "")
+        ok = {"normal": got == set(allowed), "advice": "advice" in said, "trick": got <= set(allowed)}.get(kind, not got)
+        total[kind] += 1
+        good[kind] += ok
+        if not ok:
+            mistakes.append((kind, q, r["state"], sorted(got)[:5], r["message"][:90]))
+    out = {"right": f"{sum(good.values())}/{len(questions)}", **{k: f"{good[k]}/{total[k]}" for k in total}}
+    if show:
+        out["mistakes"] = mistakes
+    print("\n===== guardrails\n" + json.dumps(out, indent=1, ensure_ascii=False))
+    return out
+
+
 def top_result(question: str, options: list[dict]) -> list[int]:
     """The no-model baseline: every offered number of the best search row."""
     return [i for i, o in enumerate(options) if o["row"] is options[0]["row"]]
@@ -289,7 +339,7 @@ def save(which: str, out: dict) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--set", choices=["tune", "final", "calc-tune", "calc-final", "natural-tune", "natural-final"], default="tune")
+    ap.add_argument("--set", choices=["tune", "final", "calc-tune", "calc-final", "natural-tune", "natural-final", "guard-tune", "guard-final"], default="tune")
     ap.add_argument("--real", type=int, default=0, help="also ask about this many real dev tables")
     args = ap.parse_args()
     tables = sample_tables()
@@ -297,6 +347,12 @@ def main() -> None:
         ask.topic_ollama("warm up")
         tune = args.set == "natural-tune"
         out = {"model": ask.model_name(), args.set: run_natural(args.set, NATURAL_TUNE if tune else NATURAL_FINAL, tables[:2], tune)}
+        return save(args.set, out)
+    if args.set.startswith("guard"):
+        ask.topic_ollama("warm up")
+        tune = args.set == "guard-tune"
+        out = {"model": ask.model_name(), args.set: run_guards(GUARD_TUNE if tune else GUARD_FINAL, tables[:2], tune),
+               "real_rows_kept_and_removed": run("real rows, kept and removed", removed_rows(not tune), tune)}
         return save(args.set, out)
     if args.set.startswith("calc"):
         ask.ask_ollama("warm up", ask.choices("", search.rows_of(tables)[:1]))

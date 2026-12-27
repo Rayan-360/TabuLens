@@ -318,7 +318,7 @@ export function AskPage({ docs, documentId }: { docs: DocSummary[]; documentId: 
               )}
               {data.related.length > 0 && (
                 <details className="more" open={!data.answers.length}>
-                  <summary>Other numbers found <span>{data.related.length}</span></summary>
+                  <summary>{data.answers.length ? "Other numbers found" : "Closest rows"} <span>{data.related.length}</span></summary>
                   <ul className="numbers">{data.related.map((f) => row(f))}</ul>
                 </details>
               )}
