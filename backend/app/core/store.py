@@ -121,8 +121,7 @@ def _waiting(item: dict) -> bool:
 def _summary(index: int, item: dict) -> dict:
     """What a list needs to describe one table. The website puts it into words (lib/status.ts)."""
     table, validation = item["table"], item["validation"]
-    ran = validation.get("checks") if table.get("kind") == "generic" else table.get("line_items")
-    return {"index": index, "page": item["page"], "reviewed": item["reviewed"], "checks_run": bool(ran),
+    return {"index": index, "page": item["page"], "reviewed": item["reviewed"], "checks_run": bool(validation.get("checks")),
             "failed": len(validation.get("issues", [])),
             "low_confidence": len(item["review"].get("low_confidence", [])),
             "unusual": len(item["analytics"]["anomalies"]), "corrections": len(item["corrections"]),

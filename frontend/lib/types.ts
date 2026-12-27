@@ -7,9 +7,9 @@ export interface Confidence {
 
 export interface LineItem {
   description: string;
-  qty: number;
-  unit_price: number;
-  line_total: number;
+  qty: number | null;           // null: not printed (a flat fee), or not read (then its confidence is 0)
+  unit_price: number | null;
+  line_total: number | null;
   confidence?: Confidence;
 }
 
@@ -22,6 +22,8 @@ export interface InvoiceTable {
   subtotal?: number;
   tax?: number;
   grand_total?: number;
+  /** Other charges between the subtotal and the grand total, as printed: a second tax, a discount, delivery. */
+  extras?: { label: string; amount: number; confidence?: { amount?: number } }[];
   totals_confidence?: Record<string, number>;
   small_text?: boolean;
   _provider?: string;
@@ -58,10 +60,19 @@ export interface Check {
   inputs?: number[];
 }
 
+/** A check on an invoice. `key` is the total and `uses` the numbers behind it. */
+export interface InvoiceCheck {
+  location: string;
+  key: string;
+  uses: string[];
+  rule: string;
+  ok: boolean;
+}
+
 export interface Validation {
   status: "ok" | "error";
   issues: Issue[];
-  checks?: Check[];
+  checks?: Check[] | InvoiceCheck[];
   layout?: {
     header_rows: number;
     label_col: number;
@@ -111,7 +122,7 @@ export interface Suggestion {
 
 /** One correction a reviewer made. */
 export interface Correction {
-  key: string;      // which cell: "r:c" (generic) or "line:i:field" / "total:field" (invoice)
+  key: string;      // which cell: "r:c" (generic) or "line:i:field" / "total:field" / "extra:i:amount" (invoice)
   where: string;    // human-readable location
   from: string;     // value as extracted
   to: string;       // value after correction

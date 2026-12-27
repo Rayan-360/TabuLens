@@ -43,6 +43,10 @@ def _low_confidence_cells(table: dict) -> list[dict]:
             if p is not None and p < LOW_CONFIDENCE:
                 out.append({"where": f"line {i + 1} {field.replace('_', ' ')}", "row": i, "field": field,
                             "value": item.get(field), "confidence": round(p, 2)})
+    for i, x in enumerate(table.get("extras") or []):
+        p = (x.get("confidence") or {}).get("amount", 1.0)
+        if p < LOW_CONFIDENCE:
+            out.append({"where": x["label"], "row": i, "field": "extra", "value": x["amount"], "confidence": round(p, 2)})
     for field, p in (table.get("totals_confidence") or {}).items():
         if p < LOW_CONFIDENCE:
             out.append({"where": field.replace("_", " "), "field": field,
@@ -62,7 +66,7 @@ def assess(table: dict, validation: dict) -> dict:
 
     low = _low_confidence_cells(table)
     if low:
-        named = ", ".join(f"{x['where']} = {x['value']} ({x['confidence']:.0%})" for x in low[:MAX_LISTED])
+        named = ", ".join(f"{x['where']} = {'not read' if x['value'] is None else x['value']} ({x['confidence']:.0%})" for x in low[:MAX_LISTED])
         more = f" and {len(low) - MAX_LISTED} more" if len(low) > MAX_LISTED else ""
         reasons.append(f"{len(low)} number{'s were' if len(low) > 1 else ' was'} read with low confidence: {named}{more}.")
 
@@ -74,6 +78,9 @@ def assess(table: dict, validation: dict) -> dict:
     elif table.get("kind") != "generic" and not table.get("line_items"):
         state = "unverified"
         reasons.append("No line items were found to check.")
+    elif table.get("kind") != "generic" and not validation.get("checks"):
+        state = "unverified"
+        reasons.append("Nothing on this invoice could be checked. Compare it with the source.")
     else:
         state = "verified"
     return {"state": state, "reasons": reasons, "low_confidence": low}
@@ -95,6 +102,10 @@ def _self_check() -> None:
            "totals_confidence": {"grand_total": 0.99}}
     a = assess(inv, {"issues": []})
     assert a["state"] == "needs_review" and "line 1 unit price" in a["reasons"][0], a
+    flat = {"line_items": [{"qty": None, "unit_price": None, "line_total": 10, "confidence": {"line_total": 1}}]}
+    assert assess(flat, {"issues": [], "checks": []})["state"] == "unverified"
+    assert assess({**flat, "extras": [{"label": "Discount", "amount": 1.0, "confidence": {"amount": 0.3}}]},
+                  {"issues": [], "checks": [{"ok": True}]})["low_confidence"][0]["field"] == "extra"
     print("review self-check passed")
 
 

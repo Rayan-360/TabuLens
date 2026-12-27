@@ -31,6 +31,12 @@ _HEADER_KEYS = [
 _LINE_NO = re.compile(r"\W*(?:(?:s|sl|sr|serial|item|line|product|part)[\s./]*(?:no|nr|num|number)|#)\W*")
 _TAX = re.compile(r"tax(?!i|ab)|(?<![a-z])[cisu]?gst(?![a-z])|(?<![a-z])vat(?![a-z])")      # not "taxi", "taxable", "elevator"
 
+# Charges between the subtotal and the grand total, besides the first tax.
+_CHARGE = re.compile(r"discount|rebate|coupon|voucher|\bless\b|shipping|delivery|freight|postage|packing|handling|"
+                     r"round(?:ing|ed)?[ -]*off|rounding|surcharge|service charge|gratuity|\btip\b", re.I)
+_PLAIN = re.compile(r"(?:rs\.?|inr|usd|eur|gbp)?[^A-Za-z/:]*", re.I)        # an amount, not "12 May" or "4/12"
+_BLANK = {"", "-", "\u2013", "\u2014"}
+
 _NUM_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?|-?\.\d+")
 
 
@@ -117,7 +123,7 @@ def structure_line_items(table: dict) -> tuple[list[dict], list[list[dict]]]:
         roles = _fallback_roles(len(cells[0]))
     start = 0 if header_idx is None else header_idx + 1
 
-    items, total_rows = [], []
+    items, total_rows, after_subtotal = [], [], False
     for row, crow, brow in zip(cells[start:], conf[start:], boxes[start:]):
         def get(field):
             c = roles.get(field)
@@ -133,25 +139,27 @@ def structure_line_items(table: dict) -> tuple[list[dict], list[list[dict]]]:
         priced = parse_number(qty_t) is not None and parse_number(price_t) is not None
         if not priced and (_total_kind(desc) or (not desc and _total_kind(" ".join(row)))):
             # The value is the last numeric cell.
-            total_rows.append([{"text": t, "confidence": 1.0, "x0": 0, "box": b} for t, b in zip(row, brow) if t])
+            total_rows.append([{"text": t, "confidence": p, "x0": 0, "box": b} for t, p, b in zip(row, crow, brow) if t])
+            after_subtotal = after_subtotal or _total_kind(desc or " ".join(row)) == "subtotal"
             continue
 
         qty, price, total = parse_number(qty_t), parse_number(price_t), parse_number(total_t)
         if qty is None and price is None and total is None:
             continue                                   # blank or text-only row
+        flat = qty_t.strip() in _BLANK and price_t.strip() in _BLANK      # a fee with only an amount
+        if flat and after_subtotal and desc:           # "Discount", "Delivery" under the subtotal
+            c = roles["line_total"]
+            total_rows.append([{"text": desc, "confidence": desc_c, "x0": 0, "extra": True},
+                               {"text": total_t, "confidence": total_c, "x0": 0, "box": brow[c]}])
+            continue
 
+        # A number that should be there but couldn't be read is None with confidence 0.
+        # The two a flat fee doesn't print are None with no confidence: nothing is missing.
+        conf_of = {"qty": (qty, qty_c), "unit_price": (price, price_c), "line_total": (total, total_c)}
         items.append({
-            "description": desc,
-            "qty": qty if qty is not None else 0,
-            "unit_price": price if price is not None else 0,
-            "line_total": total if total is not None else 0,
-            "confidence": {
-                "description": desc_c,
-                # A number that couldn't be read at all gets confidence 0.
-                "qty": qty_c if qty is not None else 0.0,
-                "unit_price": price_c if price is not None else 0.0,
-                "line_total": total_c if total is not None else 0.0,
-            },
+            "description": desc, "qty": qty, "unit_price": price, "line_total": total,
+            "confidence": {"description": desc_c, **{f: p if v is not None else 0.0 for f, (v, p) in conf_of.items()
+                                                     if not (flat and f != "line_total")}},
             "boxes": {f: brow[roles[f]] for f in ("qty", "unit_price", "line_total")
                       if roles.get(f, len(brow)) < len(brow) and brow[roles[f]]},
         })
@@ -167,19 +175,29 @@ def _total_kind(label: str) -> str | None:
     if "subtotal" in l:
         return "subtotal"
     if _TAX.search(label.lower()):
+        text = label.lower()
+        if re.search(r"\bincl|\bafter\b|\bwith\b", text):         # "Total incl. VAT"; "Includes VAT of" adds nothing
+            return "grand_total" if "total" in l else None
+        if re.search(r"\bexcl|\bbefore\b|\bwithout\b", text):      # "Total before tax"
+            return "subtotal" if "total" in l else None
+        if re.search(r"\b(no|number|id|reg\w*|invoice)\b", text):  # "VAT No. 12345678"
+            return None
         return "tax"
     if any(k in l for k in ("grandtotal", "total", "amountdue", "balancedue")):
         return "grand_total"
     return None
 
 
-def structure_totals(lines: list[list[dict]]) -> tuple[dict, dict, dict]:
-    """Totals lines -> ({subtotal, tax, grand_total}, {field: confidence}, {field: box}).
+def structure_totals(lines: list[list[dict]]) -> dict:
+    """Totals lines -> {"values": {subtotal, tax, grand_total}, "confidence", "boxes", "extras"}.
 
     A line is: label segment(s) then a value segment. The value is the LAST segment
     that holds a non-percentage number, so 'Sales Tax 10.00% | 20.35' gives tax=20.35.
+    extras are the other charges, as printed: a second tax, a discount, delivery.
     """
-    values, confs, boxes = {}, {}, {}
+    values, confs, boxes, extras = {}, {}, {}, []
+    first_tax, at_total = "", 0                       # at_total: how many extras stood above the grand total
+    charged = False                                   # a tax or charge has come after the grand total
     for line in lines:
         if len(line) < 2:
             continue
@@ -187,27 +205,78 @@ def structure_totals(lines: list[list[dict]]) -> tuple[dict, dict, dict]:
                           if parse_number(s["text"]) is not None and not _is_percent(s["text"])), None)
         if value_seg is None:
             continue
-        label = " ".join(s["text"] for s in line if s is not value_seg)
-        kind = _total_kind(label)
-        if kind and kind not in values:              # first match wins (e.g. TOTAL before Amount Due)
-            values[kind] = parse_number(value_seg["text"])
-            confs[kind] = value_seg["confidence"]
-            boxes[kind] = value_seg.get("box")
-    return values, confs, boxes
+        label = " ".join(s["text"] for s in line if s is not value_seg).strip()
+        amount = parse_number(value_seg["text"])
+        kind = "extra" if line[0].get("extra") else _total_kind(label)
+        if kind is None and _CHARGE.search(label) and _PLAIN.fullmatch(value_seg["text"].strip()):
+            kind = "extra"
+        if kind is None:
+            continue
+        if kind == "tax" and "tax" in values or kind == "extra":
+            taxes = values.get("tax", 0) + sum(x["amount"] for x in extras if _total_kind(x["label"]) == "tax")
+            repeated = (label, amount) in [(first_tax, values.get("tax")), *((x["label"], x["amount"]) for x in extras)]
+            if repeated or (kind == "tax" and "total" in label.lower() and abs(amount - taxes) < 0.005):
+                continue                              # "Total tax" sums up the taxes above it
+            extras.append({"label": label, "amount": amount, "confidence": {"amount": value_seg["confidence"]},
+                           "box": value_seg.get("box")})
+            charged = charged or "grand_total" in values
+            continue
+        if kind in values:
+            # First match wins (TOTAL before Amount Due), unless something was added after it:
+            # "Total 100, Tax 10, Grand total 110".
+            if kind != "grand_total" or not charged:
+                continue
+            if "subtotal" not in values:
+                for d in (values, confs, boxes):
+                    d["subtotal"] = d["grand_total"]
+        values[kind], confs[kind], boxes[kind] = amount, value_seg["confidence"], value_seg.get("box")
+        if kind == "tax":
+            first_tax = label
+            charged = charged or "grand_total" in values
+        if kind == "grand_total":
+            at_total, charged = len(extras), False
+    if "grand_total" in values:                       # what stands under the last total is not part of it
+        extras = extras[:at_total]
+    return {"values": values, "confidence": confs, "boxes": boxes, "extras": extras}
 
 
 # ---------------------------------------------------------------- public API
 
-def structure_invoice(table: dict, totals_lines: list[list[dict]]) -> dict:
-    items, total_rows = structure_line_items(table)
-    values, confs, boxes = structure_totals(total_rows + totals_lines)      # totals inside the table count too
+def _once(items: list[dict], total_rows: list, lines: list) -> tuple[list[dict], list, list]:
+    """Keep one reading of a row that is both in the table and in the lines read below it.
 
-    out = {"line_items": items}
-    out.update(values)
-    out["totals_confidence"] = confs
+    The detected table can end inside a row. The table's reading is kept, unless that row
+    was cut off and the full line below turns out to be a total or a charge.
+    """
+    def span(boxes):
+        boxes = [b for b in boxes if b]
+        return (min(b[1] for b in boxes), max(b[3] for b in boxes)) if boxes else None
+
+    rows = [(x, span(x["boxes"].values())) for x in items] + [(x, span(s.get("box") for s in x)) for x in total_rows]
+    dropped, kept = set(), []
+    for line in lines:
+        at = span(s.get("box") for s in line)
+        twin = next(((x, s) for x, s in rows if at and s and id(x) not in dropped
+                     and min(at[1], s[1]) - max(at[0], s[0]) > (s[1] - s[0]) / 2), None)
+        if twin:
+            x, s = twin
+            label = " ".join(seg["text"] for seg in line[:-1])
+            if s[1] - s[0] > 0.7 * (at[1] - at[0]) or not (_total_kind(label) or _CHARGE.search(label)):
+                continue
+            dropped.add(id(x))
+        kept.append(line)
+    return [x for x in items if id(x) not in dropped], [x for x in total_rows if id(x) not in dropped], kept
+
+
+def structure_invoice(table: dict, totals_lines: list[list[dict]]) -> dict:
+    items, total_rows, totals_lines = _once(*structure_line_items(table), totals_lines)
+    totals = structure_totals(total_rows + totals_lines)                    # totals inside the table count too
+
+    out = {"line_items": items, **totals["values"], "extras": totals["extras"], "totals_confidence": totals["confidence"]}
     # Where each number stands, under the same keys that corrections use.
     places = {f"line:{i}:{f}": b for i, item in enumerate(items) for f, b in item.pop("boxes").items()}
-    places.update((f"total:{f}", b) for f, b in boxes.items() if b)
+    places.update((f"total:{f}", b) for f, b in totals["boxes"].items() if b)
+    places.update((f"extra:{i}:amount", b) for i, x in enumerate(out["extras"]) for b in [x.pop("box")] if b)
     out["boxes"] = places
     return out
 
@@ -257,6 +326,31 @@ def _self_check() -> None:
     assert [i["line_total"] for i in inv["line_items"]] == [30, 200, 50, 20], inv
     assert (inv["subtotal"], inv["tax"], inv["grand_total"]) == (300, 30, 330), inv
     assert [_total_kind(x) for x in ("VAT 20%", "CGST @9%", "Taxes", "Taxable value", "Kingston")] == ["tax", "tax", "tax", None, None]
+    # A flat fee has no quantity; under the subtotal it is another charge. What can't be read is None, not 0.
+    head = ["Description", "Qty", "Unit price", "Amount"]
+    inv = lines(head, ["Desk", "2", "50.00", "100.00"], ["Delivery", "", "-", "15.00"], ["Lamp", "x", "5.00", "5.00"],
+                ["Subtotal", "", "", "120.00"], ["Discount", "", "", "10.00"], ["CGST 9%", "", "", "9.90"], ["SGST 9%", "", "", "9.90"],
+                ["Total tax", "", "", "19.80"], ["Total", "", "", "129.80"])
+    fee, lamp = inv["line_items"][1:]
+    assert (fee["qty"], fee["unit_price"], fee["line_total"]) == (None, None, 15) and set(fee["confidence"]) == {"description", "line_total"}
+    assert lamp["qty"] is None and lamp["confidence"]["qty"] == 0
+    assert [(x["label"], x["amount"]) for x in inv["extras"]] == [("Discount", 10), ("SGST 9%", 9.9)] and inv["tax"] == 9.9, inv
+    # "Total" before the tax is the subtotal. Lines under the last total, and "VAT No.", are not charges.
+    inv = lines(head, ["Desk", "2", "50.00", "100.00"], ["Total", "", "", "100.00"], ["VAT No. 1234", "", "", "5678"], ["VAT", "", "", "20.00"],
+                ["Grand total", "", "", "120.00"], ["Shipping", "", "", "3.00"])
+    assert (inv["subtotal"], inv["tax"], inv["grand_total"], len(inv["extras"])) == (100, 20, 120, 0), inv
+    assert [_total_kind(x) for x in ("Total incl. VAT", "Total before tax", "Includes VAT of", "Total VAT")] == ["grand_total", "subtotal", None, "tax"]
+    # The table's edge can fall inside a row, which is then read twice: whole (a fee) or cut off (the subtotal).
+    def edge(last, last_box, first_label, first_value):
+        cells = [head, ["Desk", "2", "50.00", "100.00"], last]
+        boxes = [[None] * 4, [[0, 10, 9, 26]] * 4, [last_box if c else None for c in last]]
+        below = [[{"text": first_label, "confidence": 1, "x0": 0, "box": [0, 40, 9, 56]}, {"text": first_value, "confidence": 1, "x0": 0, "box": [9, 40, 19, 56]}],
+                 [{"text": "Total", "confidence": 1, "x0": 0, "box": [0, 70, 9, 86]}, {"text": "125.00", "confidence": 1, "x0": 0, "box": [9, 70, 19, 86]}]]
+        return structure_invoice({"cells": cells, "confidence": [[1.0] * 4] * 3, "boxes": boxes}, below)
+    inv = edge(["Delivery", "", "", "25.00"], [0, 40, 9, 56], "Delivery", "25.00")
+    assert len(inv["line_items"]) == 2 and inv["extras"] == [] and inv["grand_total"] == 125, inv
+    inv = edge(["", "", "CHIHT", "100.00"], [0, 40, 9, 47], "Subtotal", "400.00")
+    assert len(inv["line_items"]) == 1 and inv["subtotal"] == 400, inv
     # A line number is not the quantity.
     for no in ("S.No.", "Sl. No", "Item No.", "#"):
         got = lines([no, "Description", "Qty", "Rate", "Amount"], ["7", "Desk", "2", "50.00", "100.00"])["line_items"][0]

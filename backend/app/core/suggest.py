@@ -101,6 +101,8 @@ def _passed(validation: dict) -> int:
 
 def _rule(validation: dict, issue: dict) -> str | None:
     """The rule checked at the place of this issue ('sum of the 3 rows above')."""
+    if "row" not in issue:
+        return None                                # an invoice always has the same rules
     return next((c["rule"] for c in validation.get("checks", [])
                  if (c["row"], c["col"]) == (issue.get("row"), issue.get("col"))), None)
 
@@ -109,12 +111,7 @@ def _involved(table: dict, issue: dict) -> list[str]:
     """Correction keys (see corrections.py) of the numbers the failed check used."""
     if table.get("kind") == "generic":
         return [f"{r}:{c}" for r, c in issue.get("cells", [])]
-    if issue["kind"] == "line":
-        i = re.search(r"\d+", issue["location"]).group()
-        return [f"line:{i}:{f}" for f in ("qty", "unit_price", "line_total")]
-    if issue["kind"] == "subtotal":
-        return [f"line:{i}:line_total" for i in range(len(table["line_items"]))] + ["total:subtotal"]
-    return ["total:subtotal", "total:tax", "total:grand_total"]
+    return issue["keys"]
 
 
 def _place(table: dict, key: str):
@@ -127,8 +124,8 @@ def _place(table: dict, key: str):
         except (KeyError, IndexError, TypeError):
             conf = 1.0
         return table["cells"][r], c, conf
-    if parts[0] == "line":
-        item = table["line_items"][int(parts[1])]
+    if parts[0] in ("line", "extra"):
+        item = table["line_items" if parts[0] == "line" else "extras"][int(parts[1])]
         return item, parts[2], (item.get("confidence") or {}).get(parts[2], 1.0)
     return table, parts[1], (table.get("totals_confidence") or {}).get(parts[1], 1.0)
 

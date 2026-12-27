@@ -106,11 +106,11 @@ def _invoice_rows(item: dict) -> list[dict]:
     failed = {i["location"] for i in item["validation"]["issues"]}
     low = {(x.get("row"), x.get("field")) for x in item["review"].get("low_confidence", [])}
     low |= {(a["row"], a.get("field")) for a in item["analytics"]["anomalies"]}
-    has_sub, has_total = t.get("subtotal") is not None, t.get("grand_total") is not None
+    checked = {k for c in item["validation"].get("checks") or [] if c["ok"] for k in (c["key"], *c["uses"])}
 
-    def value(key: str, column: str, v, row: int | None, field: str, bad: bool, covered: bool) -> dict:
+    def value(key: str, column: str, v, row: int | None, field: str, bad: bool) -> dict:
         status = ("reviewed" if item["reviewed"] else "needs_review" if bad or (row, field) in low
-                  else "checked" if covered else "unchecked")
+                  else "checked" if key in checked else "unchecked")
         return {"key": key, "column": column, "value": f"{v:,.2f}".removesuffix(".00"), "status": status,
                 "year": None, "unit": ""}
 
@@ -118,17 +118,18 @@ def _invoice_rows(item: dict) -> list[dict]:
     for i, line in enumerate(t.get("line_items", [])):
         bad_line = f"line_items[{i}]" in failed
         out.append({"label": str(line.get("description") or f"Line {i + 1}"), "section": "Invoice line", "values": [
-            value(f"line:{i}:qty", "Quantity", line["qty"], i, "qty", bad_line, True),
-            value(f"line:{i}:unit_price", "Unit price", line["unit_price"], i, "unit_price", bad_line, True),
-            value(f"line:{i}:line_total", "Line total", line["line_total"], i, "line_total",
-                  bad_line or "subtotal" in failed, True)]})
-    for field, label, bad, covered in (
-            ("subtotal", "Subtotal", {"subtotal", "grand_total"} & failed, has_sub),
-            ("tax", "Tax", {"grand_total"} & failed, has_sub and has_total),
-            ("grand_total", "Grand total", {"grand_total"} & failed, has_sub and has_total)):
+            value(f"line:{i}:{f}", column, line[f], i, f, bad_line or (f == "line_total" and "subtotal" in failed))
+            for f, column in (("qty", "Quantity"), ("unit_price", "Unit price"), ("line_total", "Line total"))
+            if line.get(f) is not None]})                                      # not printed, or not read
+    for field, label, bad in (("subtotal", "Subtotal", {"subtotal", "grand_total"} & failed),
+                              ("tax", "Tax", {"grand_total"} & failed), ("grand_total", "Grand total", {"grand_total"} & failed)):
         if t.get(field) is not None:
             out.append({"label": label, "section": "Invoice totals", "values": [
-                value(f"total:{field}", "Amount", t[field], None, field, bool(bad), covered)]})
+                value(f"total:{field}", "Amount", t[field], None, field, bool(bad))]})
+        if field == "tax":
+            out += [{"label": x["label"], "section": "Invoice totals", "values": [
+                value(f"extra:{i}:amount", "Amount", x["amount"], i, "extra", "grand_total" in failed)]}
+                for i, x in enumerate(t.get("extras") or [])]
     return out
 
 

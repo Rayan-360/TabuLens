@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from statistics import median
 
+from app.core.reasoner import takes_off
 from app.core.table_reasoner import Layout, Row, _fmt, _is_year, analyse
 
 JUMP = 5.0            # times the neighbouring year
@@ -169,12 +170,12 @@ def _invoice_anomalies(table: dict) -> list[dict]:
     out, seen = [], {}
     for i, it in enumerate(table.get("line_items", [])):
         for f in ("qty", "unit_price", "line_total"):
-            if it[f] < 0:
+            if (it[f] or 0) < 0 and not (it["qty"] is None and takes_off(it.get("description"))):
                 out.append({"kind": "invoice", "row": i, "field": f,
                             "message": f"Line {i + 1} has a negative {f.replace('_', ' ')} "
                                        f"({_fmt(it[f])}). Expected only on credits or returns."})
         key = (_label(str(it.get("description") or "")), it["qty"], it["unit_price"])
-        if key[0] and key in seen:
+        if key[0] and it["qty"] is not None and key in seen:
             out.append({"kind": "invoice", "row": i, "field": "line_total",
                         "message": f"Line {i + 1} repeats line {seen[key] + 1} "
                                    f"({it['description']}). It may be billed twice."})
@@ -261,7 +262,7 @@ def _invoice_insights(table: dict, review_state: str, anomalies: list[dict]) -> 
 
     if not sub or sub <= 0:
         return out
-    if len(items) >= 2 and all(i["line_total"] >= 0 for i in items):
+    if len(items) >= 2 and all((i["line_total"] or -1) >= 0 for i in items):
         top = max(items, key=lambda i: i["line_total"])
         if top["line_total"] <= sub:
             add(f"The largest line is {top['description']}: {top['line_total'] / sub * 100:.1f}% of the subtotal.",

@@ -20,7 +20,7 @@ const generic = (validation, extra) => item({ kind: "generic", cells: CELLS, con
 test("coverage counts totals and the rows they used, and nothing else", () => {
   const s = tableState(generic({ checks: [pass(1), pass(2)] }));
   assert.deepEqual(s.coverage, { covered: 6, total: 8 });                  // Staff is in no check
-  assert.equal(coverageText(s), "6 of 8 extracted numbers are in passing checks.");
+  assert.equal(coverageText(s), "6 of 8 numbers checked.");
   assert.equal(s.cells.get("5:1").covered, false);
   assert.ok(!s.cells.has("4:1") && !s.cells.has("0:1"));                   // sections and headings are not numbers
   assert.deepEqual(s.cells.get("3:1").proofs, [{ rule: "sum of the 2 rows above", uses: ["1:1", "2:1"] }]);
@@ -51,7 +51,7 @@ test("a number can be in a passing check and a failed one; both are kept", () =>
     issues: [{ location: "cell[3][1]", row: 3, col: 1, kind: "identity", expected: 1, actual: 2, message: "No match." }],
   })).cells.get("3:1");
   assert.ok(c.covered && c.failed.length === 1);
-  assert.match(cellLabel(c), /a check fails here.*in a passing check/);
+  assert.match(cellLabel(c), /a check fails here.*, checked/);
 });
 
 test("a passing check with no recorded rows covers only its own number", () => {
@@ -67,11 +67,11 @@ test("the percentage check is not shown as a total of its last row", () => {
 
 test("no checks, no numbers and missing data are three different statements", () => {
   assert.equal(coverageText(tableState(generic({ checks: [] }))),
-    "No checks could be run. 0 of 8 extracted numbers are in passing checks.");
+    "No checks could be run. 0 of 8 numbers checked.");
   assert.equal(coverageText({ coverage: { covered: 0, total: 0 }, checksRun: false }), "No numbers were read.");
   assert.equal(coverageText(tableState(generic({}))), "Passing-check count unavailable.");
   assert.equal(coverageText(tableState(generic({ checks: [pass(1)], layout: undefined }))), "Passing-check count unavailable.");
-  assert.equal(coverageText({ coverage: { covered: 1, total: 4 }, checksRun: true }), "1 of 4 extracted numbers is in passing checks.");
+  assert.equal(coverageText({ coverage: { covered: 1, total: 4 }, checksRun: true }), "1 of 4 numbers checked.");
 });
 
 test("problems are listed once: failures, then hard to read, then unusual", () => {
@@ -97,16 +97,24 @@ test("a failure without a place in the table is still listed", () => {
 
 const line = (over = {}) => ({ description: "Desk", qty: 2, unit_price: 5, line_total: 10, ...over });
 
-test("invoice: lines, subtotal and grand total that pass are covered", () => {
-  const s = tableState(item({ kind: "invoice", line_items: [line(), line({ qty: 1, line_total: 5 })], subtotal: 15, tax: 1.5, grand_total: 16.5 }, {}));
-  assert.deepEqual(s.coverage, { covered: 9, total: 9 });
-  assert.deepEqual(s.cells.get("total:grand_total").proofs, [{ rule: "subtotal + tax", uses: ["total:subtotal", "total:tax"] }]);
+const lineCheck = (i, ok = true) => ({ location: `line_items[${i}]`, key: `line:${i}:line_total`, uses: [`line:${i}:qty`, `line:${i}:unit_price`], rule: "quantity × unit price", ok });
+const totalCheck = (location, uses, rule, ok = true) => ({ location, key: `total:${location}`, uses, rule, ok });
+
+test("invoice: the numbers of passing checks are covered, also a discount and a flat fee", () => {
+  const fee = line({ description: "Delivery", qty: null, unit_price: null, line_total: 5 });
+  const s = tableState(item({ kind: "invoice", line_items: [line(), fee], subtotal: 15, tax: 1.5, extras: [{ label: "Discount", amount: 2 }], grand_total: 14.5 },
+    { checks: [lineCheck(0), totalCheck("subtotal", ["line:0:line_total", "line:1:line_total"], "sum of the line totals"),
+      totalCheck("grand_total", ["total:subtotal", "total:tax", "extra:0:amount"], "subtotal + tax and the other charges")] }));
+  assert.deepEqual(s.coverage, { covered: 8, total: 8 });                  // the fee's quantity and price are not printed
+  assert.deepEqual(s.cells.get("extra:0:amount").usedBy.map((u) => u.key), ["total:grand_total"]);
+  assert.equal(s.cells.get("extra:0:amount").where, "Discount");
   assert.equal(s.cells.get("line:0:qty").where, "Desk · Quantity");
 });
 
 test("invoice: a failed line leaves its inputs uncovered but not its subtotal", () => {
   const s = tableState(item({ kind: "invoice", line_items: [line({ line_total: 12 })], subtotal: 12, grand_total: 12 },
-    { issues: [{ location: "line_items[0]", kind: "line", expected: 10, actual: 12, message: "Line 1." }] }));
+    { checks: [lineCheck(0, false), totalCheck("subtotal", ["line:0:line_total"], "sum of the line totals"), totalCheck("grand_total", ["total:subtotal"], "equals the subtotal")],
+      issues: [{ location: "line_items[0]", kind: "line", expected: 10, actual: 12, message: "Line 1." }] }));
   assert.equal(s.cells.get("line:0:qty").covered, false);
   assert.ok(s.cells.get("line:0:line_total").covered && s.cells.get("line:0:line_total").failed.length === 1);
   assert.equal(s.cells.get("total:tax").value, "");                        // a missing tax is not "0"
@@ -115,16 +123,15 @@ test("invoice: a failed line leaves its inputs uncovered but not its subtotal", 
 });
 
 test("invoice: numbers that could not be read prove nothing", () => {
-  const unread = line({ qty: 0, line_total: 0, confidence: { qty: 0, unit_price: 1, line_total: 0 } });   // 0 x 5 = 0 "passes"
-  const s = tableState(item({ kind: "invoice", line_items: [unread], subtotal: 0, grand_total: 0 }, {}, {
-    review: { state: "needs_review", reasons: [], low_confidence: [{ where: "line 1 qty", value: 0, confidence: 0, row: 0, field: "qty" }] },
+  const unread = line({ qty: null, line_total: null, confidence: { qty: 0, unit_price: 1, line_total: 0 } });
+  const s = tableState(item({ kind: "invoice", line_items: [unread], extras: [{ label: "Discount", amount: 2 }], grand_total: 10 }, { checks: [] }, {
+    review: { state: "needs_review", reasons: [], low_confidence: [
+      { where: "line 1 qty", value: null, confidence: 0, row: 0, field: "qty" }, { where: "Discount", value: 2, confidence: 0.5, row: 0, field: "extra" }] },
   }));
-  assert.equal(s.cells.get("line:0:unit_price").covered, false);
-  // The subtotal still equals the grand total, which is a real check. But lines that could
-  // not be read are no evidence for the subtotal.
-  assert.deepEqual(s.cells.get("total:subtotal").proofs, []);
-  assert.equal(s.cells.get("line:0:line_total").covered, false);
+  assert.equal(s.checksRun, false);
+  assert.equal(s.coverage.covered, 0);
   assert.equal(s.problems[0].text, "Desk · Quantity could not be read (0% reading confidence).");
+  assert.equal(s.problems[1].key, "extra:0:amount");
 });
 
 test("words: never 'verified', and sign-off never hides failures", () => {
@@ -140,7 +147,7 @@ test("words: never 'verified', and sign-off never hides failures", () => {
 
 test("a correction reports what changed", () => {
   const s = (failed, covered) => ({ failed, cells: new Map(), coverage: { covered, total: 8 } });
-  assert.equal(changeText(s(1, 3), s(0, 6)), "Before, 1 check fails. Now, no checks fail. Numbers in passing checks: 3 before, 6 now.");
+  assert.equal(changeText(s(1, 3), s(0, 6)), "Before, 1 check fails. Now, no checks fail. Numbers checked: 3 before, 6 now.");
   assert.equal(changeText(s(2, 3), s(2, 3)), "Still, 2 checks fail.");
 });
 

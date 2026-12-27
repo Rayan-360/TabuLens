@@ -39,7 +39,11 @@ export function gridOf(item: Item, s: TableState): Grid {
       id: `line:${i}`, kind: "detail", label: l.description || `Line ${i + 1}`, keys: LINE_FIELDS.map((f) => `line:${i}:${f}`),
     }));
     const names = { subtotal: "Subtotal", tax: "Tax", grand_total: "Grand total" };
-    for (const f of TOTAL_FIELDS) rows.push({ id: f, kind: "total", label: names[f], keys: [null, null, `total:${f}`] });
+    for (const f of TOTAL_FIELDS) {
+      if (f === "grand_total") (t.extras || []).forEach((x, i) =>
+        rows.push({ id: `extra:${i}`, kind: "total", label: x.label, keys: [null, null, `extra:${i}:amount`] }));
+      rows.push({ id: f, kind: "total", label: names[f], keys: [null, null, `total:${f}`] });
+    }
     return { head: [["Description", "Quantity", "Unit price", "Line total"]], rows, columns: 3 };
   }
   const layout = item.validation.layout;

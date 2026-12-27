@@ -1,6 +1,6 @@
 """Apply one reviewer correction to a table. Pure: returns a new table.
 
-Cell keys:  "r:c" (generic)   "line:<i>:<field>" or "total:<field>" (invoice)
+Cell keys:  "r:c" (generic)   "line:<i>:<field>" or "total:<field>" or "extra:<i>:amount" (invoice)
 Run standalone to self-check:  python -m app.core.corrections
 """
 
@@ -70,6 +70,11 @@ def apply(original: dict, current: dict, key: str, value: str) -> tuple[dict, di
         f = parts[1]
         target, before, where = t, original, f.replace("_", " ").capitalize()
         conf_key = "totals_confidence"
+    elif len(parts) == 3 and parts[0] == "extra" and parts[2] == "amount" and parts[1].isascii() and parts[1].isdigit() \
+            and int(parts[1]) < len(t.get("extras") or []):
+        i, f, conf_key = int(parts[1]), "amount", "confidence"
+        target, before = t["extras"][i], original["extras"][i]
+        where = target["label"]
     else:
         raise bad_key
 
@@ -108,7 +113,10 @@ def _self_check() -> None:
         apply(gen, gen, "1:1", v)
     bad = [(gen, k, "5") for k in ("0:1", "1:0", "9:1", "1:9", "-1:1", "1", "a:b", "line:0:qty", "")]
     bad += [(gen, "1:1", v) for v in ("", "abc", "12abc", "1 2 3", "1e999", "nan", "9" * 50)]
-    bad += [(inv, k, "5") for k in ("line:5:qty", "line:0:description", "total:kind", "total:_provider", "line:-1:qty", "1:1")]
+    charged = {**inv, "extras": [{"label": "Discount", "amount": 10.0, "confidence": {"amount": 0.4}}]}
+    t, log = apply(charged, charged, "extra:0:amount", "12")
+    assert t["extras"][0] == {"label": "Discount", "amount": 12, "confidence": {"amount": 1.0}} and log["where"] == "Discount"
+    bad += [(inv, k, "5") for k in ("extra:0:amount", "line:5:qty", "line:0:description", "total:kind", "total:_provider", "line:-1:qty", "1:1")]
     for table, k, v in bad:
         try:
             apply(table, table, k, v)

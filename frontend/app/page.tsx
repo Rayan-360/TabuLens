@@ -52,7 +52,8 @@ function csvOf(table: Table): string {
   if (table.kind === "generic") return table.cells.map((r) => r.map(esc).join(",")).join("\n");
   const rows: unknown[][] = [["Description", "Qty", "Unit price", "Line total"],
     ...table.line_items.map((l) => [l.description, l.qty, l.unit_price, l.line_total]),
-    ["Subtotal", "", "", table.subtotal], ["Tax", "", "", table.tax], ["Grand total", "", "", table.grand_total]];
+    ["Subtotal", "", "", table.subtotal], ["Tax", "", "", table.tax],
+    ...(table.extras || []).map((x) => [x.label, "", "", x.amount]), ["Grand total", "", "", table.grand_total]];
   return rows.map((r) => r.map(esc).join(",")).join("\n");
 }
 

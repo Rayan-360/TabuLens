@@ -12,7 +12,7 @@
 // passing checks that record no rows (Assets = Liabilities + Equity, totals across a
 // row), only the total itself is counted. The count can be too low, never too high.
 
-import type { InvoiceTable, Item, Suggestion, TableSummary } from "./types";
+import type { Check, InvoiceCheck, InvoiceTable, Item, Suggestion, TableSummary } from "./types";
 
 export type Tone = "fail" | "warn" | "plain";
 
@@ -116,7 +116,7 @@ function genericState(item: Item): TableState {
     }
   }
 
-  for (const check of checks || []) {
+  for (const check of (checks || []) as Check[]) {
     const key = keyOf(check.row, check.col);
     if (!check.ok || !key) continue;
     const total = cells.get(key)!;
@@ -149,46 +149,33 @@ function genericState(item: Item): TableState {
     item.analytics.anomalies.map((a) => ({ key: keyOf(a.row, a.col), text: a.message })));
 }
 
-/** An invoice's checks are fixed, so what passed follows from the failures reported. */
 function invoiceState(item: Item): TableState {
   const t = item.table as InvoiceTable;
   const cells = new Map<string, CellState>();
   const lines = t.line_items || [];
-  // The reader stores 0 with no confidence when it could not read a number: that is not a value.
-  const unread = (v: number | undefined | null, confidence?: number) => v == null || (v === 0 && confidence === 0);
-  const add = (key: string, where: string, v: number | undefined | null, confidence?: number) =>
-    cells.set(key, blank(key, where, unread(v, confidence) ? "" : String(v)));
+  const add = (key: string, where: string, v: number | undefined | null) => cells.set(key, blank(key, where, v == null ? "" : String(v)));
 
   lines.forEach((l, i) => {
     for (const f of LINE_FIELDS) {
-      add(`line:${i}:${f}`, `${tidy(l.description || "") || `Line ${i + 1}`} · ${FIELD_NAMES[f]}`, l[f], l.confidence?.[f]);
+      add(`line:${i}:${f}`, `${tidy(l.description || "") || `Line ${i + 1}`} · ${FIELD_NAMES[f]}`, l[f]);
     }
   });
-  for (const f of TOTAL_FIELDS) add(`total:${f}`, FIELD_NAMES[f], t[f], t.totals_confidence?.[f]);
+  for (const f of TOTAL_FIELDS) add(`total:${f}`, FIELD_NAMES[f], t[f]);
+  (t.extras || []).forEach((x, i) => add(`extra:${i}:amount`, tidy(x.label), x.amount));
 
-  const failedAt = new Set(item.validation.issues.map((i) => i.location));
-  const pass = (total: string, uses: string[], rule: string) => {
-    if ([total, ...uses].some((k) => !cells.get(k)?.value)) return;      // a missing number proves nothing
-    const cell = cells.get(total)!;
+  // The server lists every check it could run, with the numbers each one used.
+  const checks = (item.validation.checks || []) as InvoiceCheck[];
+  for (const { ok, key, uses, rule } of checks) {
+    const cell = cells.get(key);
+    if (!ok || !cell) continue;
     cell.covered = true;
     cell.proofs.push({ rule, uses });
     for (const k of uses) {
-      cells.get(k)!.covered = true;
-      cells.get(k)!.usedBy.push({ key: total, rule });
+      const used = cells.get(k);
+      if (!used) continue;
+      used.covered = true;
+      used.usedBy.push({ key, rule });
     }
-  };
-  lines.forEach((_, i) => {
-    if (!failedAt.has(`line_items[${i}]`)) {
-      pass(`line:${i}:line_total`, [`line:${i}:qty`, `line:${i}:unit_price`], "quantity × unit price");
-    }
-  });
-  if (lines.length && !failedAt.has("subtotal")) {
-    pass("total:subtotal", lines.map((_, i) => `line:${i}:line_total`), "sum of the line totals");
-  }
-  if (!failedAt.has("grand_total")) {
-    // With no tax printed, the check is simply: subtotal = grand total.
-    pass("total:grand_total", t.tax == null ? ["total:subtotal"] : ["total:subtotal", "total:tax"],
-      t.tax == null ? "equals the subtotal" : "subtotal + tax");
   }
 
   const keyOf = (location: string) => {
@@ -197,11 +184,11 @@ function invoiceState(item: Item): TableState {
     return cells.has(key) ? key : null;
   };
   const place = (row?: number, field?: string) => {
-    const key = row != null ? `line:${row}:${field}` : `total:${field}`;
+    const key = field === "extra" ? `extra:${row}:amount` : row != null ? `line:${row}:${field}` : `total:${field}`;
     return cells.has(key) ? key : null;
   };
   const numbers = [...cells.values()].filter((c) => c.value);
-  return finish(item, cells, { covered: numbers.filter((c) => c.covered).length, total: numbers.length }, lines.length > 0,
+  return finish(item, cells, { covered: numbers.filter((c) => c.covered).length, total: numbers.length }, checks.length > 0,
     item.validation.issues.map((i) => ({ key: keyOf(i.location), text: i.message })),
     item.review.low_confidence.flatMap((l) => {
       const key = place(l.row, l.field);

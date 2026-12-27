@@ -118,6 +118,27 @@ def main() -> None:
     assert locked == [True]                                                     # two PDFs opened at once crash PDFium
     code(c.delete(f"/documents/{read['id']}"), 204)
 
+    # An invoice without a subtotal, whose total is wrong because of a discount and a fee: found, then corrected.
+    paper = canvas.Canvas(str(scan), pagesize=(612, 792))
+    rows = [("Description", "Qty", "Unit Price", "Amount"), ("Office desk", "2", "150.00", "300.00"), ("Taxi fare", "1", "40.00", "40.00"),
+            ("LED panel", "4", "15.00", "60.00"), ("Setup", "", "", "25.00")]
+    for y, row in zip(range(690, 0, -24), rows):
+        paper.drawString(55, y, row[0])
+        for x, text in zip((330, 430, 555), row[1:]):
+            paper.drawRightString(x, y, text)
+        paper.line(50, y - 7, 560, y - 7)
+    for y, name, text in ((560, "Discount", "20.00"), (538, "CGST 9%", "36.45"), (516, "SGST 9%", "36.45"), (494, "Grand Total", "487.90")):
+        paper.drawString(360, y, name)
+        paper.drawRightString(555, y, text)
+    paper.save()
+    bill = code(upload(scan, "bill.pdf", "application/pdf"), 200).json()
+    it = bill["items"][0]
+    assert [i["location"] for i in it["validation"]["issues"]] == ["grand_total"], it["validation"]
+    assert [x["label"] for x in it["table"]["extras"]] == ["Discount", "SGST 9%"] and it["table"]["line_items"][3]["qty"] is None
+    fixed = code(c.post(f"/tables/{it['id']}/corrections", json={"version": it["version"], "key": "extra:0:amount", "value": "10"}), 200).json()
+    assert fixed["validation"]["status"] == "ok" and fixed["corrections"][0]["where"] == "Discount", fixed["validation"]
+    code(c.delete(f"/documents/{bill['id']}"), 204)
+
     # Questions: the model is replaced here, so this checks everything around it.
     real = api.ask.answer
     api.ask.answer = partial(real, choose=lambda q, options: [0], confirm=lambda q, row: True, sort=lambda q: "one_number")
