@@ -24,6 +24,7 @@ Pure, stdlib only. Run standalone to self-check:  python -m app.core.table_reaso
 
 from __future__ import annotations
 
+import difflib
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -96,6 +97,12 @@ def _header_like(row: list[str]) -> bool:
     text = " ".join(row).lower()
     return (all(_is_year(c) or _DAY_RE.match(c.strip()) for c in nums)
             and any(w in text for w in HEADER_WORDS))
+
+
+def _says_current(label: str) -> bool:
+    """'current' or 'non-current', also with a letter misread ('NON-CURIENT')."""
+    return any(difflib.SequenceMatcher(None, w, full).ratio() >= 0.8
+               for w in re.findall(r"[a-z]+", label.lower()) for full in ("current", "noncurrent"))
 
 
 def _is_total_label(label: str) -> bool:
@@ -376,7 +383,7 @@ def _check(cells: list[list[str]], conf: list[list[float]], layout: Layout) -> t
     def find(pred):
         return next((r for r in rows if pred(r.label.lower())), None)
     # Loose word matching: OCR often misspells long words ("LIABILLITIES").
-    ta = find(lambda l: "total" in l and "asset" in l and "current" not in l)
+    ta = find(lambda l: "total" in l and "asset" in l and not _says_current(l))
     tle = find(lambda l: "total" in l and "liab" in l and ("equity" in l or "capital" in l))
     if ta and tle:
         for c in layout.additive_cols:
@@ -548,6 +555,10 @@ def _self_check() -> None:
 
     # A misread subtotal: flagged once; Total assets is NOT double-reported.
     bs = copy.deepcopy(_BALANCE_SHEET)
+    # One misread letter in "non-current" must not turn that row into "Total assets".
+    typo = [list(r) for r in bs]
+    typo[9][0] = "TOTAL NON-CURIENT ASSETS"
+    assert validate({"cells": typo})["status"] == "ok"
     bs[9][2] = "9,950"                                   # Total non-current assets 2024 misread
     v = validate({"cells": bs})
     assert [i["location"] for i in v["issues"]] == ["cell[9][2]"], v["issues"]

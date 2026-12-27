@@ -1,0 +1,124 @@
+"""Self-check of how cell pictures are prepared for reading. No models, no GPU.
+
+    cd backend
+    python scripts/check_reading.py
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+from app.core.tatr_extractor import _column_lines, _table_ink
+from app.core.tatr_extractor import _line_pictures as line_pictures  # noqa: E402
+
+
+def page(w=400, h=24):
+    im = Image.new("RGB", (w, h), "white")
+    return im, ImageDraw.Draw(im)
+
+
+def block(d, x, top=6, bottom=17, w=6):
+    """A stand-in for a digit: a filled box."""
+    d.rectangle((x, top, x + w - 1, bottom), fill="black")
+
+
+def _line_pictures(im):
+    return line_pictures(im, _table_ink(im, im.height))
+
+
+def ink(im):
+    return int((np.asarray(im.convert("L")) < 195).sum())
+
+
+# Leader dots go; the number stays whole, and its picture is no longer very wide.
+im, d = page()
+for x in range(10, 300, 8):
+    d.rectangle((x, 16, x + 1, 17), fill="black")
+for x in (340, 348, 358, 366):
+    block(d, x)
+d.rectangle((355, 16, 356, 17), fill="black")            # a decimal point is a single dot: kept
+[out] = _line_pictures(im)
+assert ink(out) == 4 * 6 * 12 + 4, "the four digits and the decimal point, nothing else"
+assert out.width < 40, out.size
+
+# Dots after a label go too.
+im, d = page()
+for x in (10, 18, 26):
+    block(d, x)
+for x in range(50, 390, 8):
+    d.rectangle((x, 16, x + 1, 17), fill="black")
+[out] = _line_pictures(im)
+assert ink(out) == 3 * 6 * 12 and out.width < 40
+
+# A cell with nothing but dots is empty; a lone dash is not.
+im, d = page()
+for x in range(10, 100, 8):
+    d.rectangle((x, 16, x + 1, 17), fill="black")
+assert _line_pictures(im) == []
+im, d = page()
+d.rectangle((40, 11, 48, 12), fill="black")
+assert len(_line_pictures(im)) == 1
+
+# "$          1,234": the empty gap shrinks, no ink is lost.
+im, d = page()
+for x in (5, 300, 308, 316):
+    block(d, x)
+[out] = _line_pictures(im)
+assert ink(out) == 4 * 6 * 12 and out.width < 50, out.size
+
+# The border grows with the text instead of being a fixed size.
+for size in (10, 40):
+    im = Image.new("RGB", (300, 100), "white")
+    ImageDraw.Draw(im).rectangle((50, 20, 50 + 3 * size, 20 + size - 1), fill="black")
+    [out] = _line_pictures(im)
+    assert out.height <= 1.25 * size, (size, out.size)
+
+# Very long text is read in parts, in order, and never cut inside a word.
+im, d = page(w=900)
+for x in range(5, 880, 7):
+    if x % 49 != 5:                                      # one gap every seven letters
+        block(d, x, w=4)
+parts = _line_pictures(im)
+assert len(parts) > 1 and sum(map(ink, parts)) == ink(im)
+assert all(p.width <= 16 * 12 for p in parts), [p.size for p in parts]
+
+# A tall thin "1" or "l" is text even when the crop is cut exactly to its height; a line much
+# longer than a row is tall is a table border.
+im, d = page(w=60, h=90)
+d.rectangle((20, 30, 21, 44), fill="black")
+d.rectangle((50, 0, 50, 89), fill="black")
+mask = _table_ink(im, 20)
+assert mask[30:45, 20:22].all() and not mask[:, 50].any()
+[out] = line_pictures(im.crop((0, 30, 60, 45)), mask[30:45])
+assert ink(out) == 2 * 15
+
+# A row edge that slices through a line does not cut it: the whole line goes to one row.
+im, d = page(w=80, h=90)
+for y in (10, 40, 70):
+    block(d, 30, top=y, bottom=y + 11)
+    block(d, 38, top=y, bottom=y + 11)
+mask = _table_ink(im, 30)
+assert _column_lines(mask, [(0, 18), (18, 47), (47, 90)]) == [[(10, 22)], [(40, 52)], [(70, 82)]]
+# A wrapped cell keeps both of its lines, in order, and text outside every row is left out.
+assert _column_lines(mask, [(0, 55)]) == [[(10, 22), (40, 52)]]
+assert _column_lines(np.zeros((90, 80), dtype=bool), [(0, 90)]) == [[]]
+
+# Rows that hold many lines each: ordinary text there is small next to the row, but still text.
+im, d = page(w=80, h=200)
+for y in range(5, 190, 14):
+    block(d, 30, top=y, bottom=y + 8)
+found = _column_lines(_table_ink(im, 100), [(0, 100), (100, 200)])
+assert [len(f) for f in found] == [7, 7], found
+
+# An underline is not text, even when it is much shorter than the cell; a dash is.
+im, d = page(w=300, h=40)
+d.rectangle((200, 30, 260, 31), fill="black")
+d.rectangle((210, 15, 218, 16), fill="black")
+mask = _table_ink(im, 30)
+assert not mask[30:32].any() and mask[15:17].any()
+
+print("reading: all checks passed")

@@ -17,6 +17,7 @@ Usage (from backend/):
     python scripts/eval_fintabnet.py --n 0                    # all 1,000 dev tables
     python scripts/eval_fintabnet.py --n 300 --gt-only        # reasoner only, no GPU
     python scripts/eval_fintabnet.py --split heldout --n 0 --final   # ONCE, for the paper
+    ... --exclude dev_ocr_300_v4      # only tables that run did not use
     ... --resume                      # continue a run that stopped, with the same arguments
 
 Splits come from scripts/make_fintabnet_split.py: develop on dev only.
@@ -252,12 +253,18 @@ def main() -> None:
     ap.add_argument("--final", action="store_true", help="required to touch the held-out split")
     ap.add_argument("--resume", action="store_true",
                     help="continue a run that stopped: keep its finished tables and do the rest")
+    ap.add_argument("--exclude", default=None, metavar="NAME",
+                    help="leave out the tables of an earlier run, results/NAME, to test on unseen ones")
     args = ap.parse_args()
 
     if args.split == "heldout" and not args.final:
         sys.exit("The held-out split is for the FINAL run only. Freeze the code, then pass --final.")
     split_file = args.data.parent / "splits" / f"{args.split}.txt"
     ids = [l.strip() for l in split_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if args.exclude:
+        used = PROJECT / "results" / args.exclude / "tables.jsonl"
+        seen = {json.loads(l)["id"] for l in used.read_text(encoding="utf-8").splitlines()}
+        ids = [i for i in ids if i not in seen]
     xmls = [args.data / "test" / f"{i}.xml" for i in ids]
     sample = xmls if args.n <= 0 else random.Random(args.seed).sample(xmls, min(args.n, len(xmls)))
     out_dir = PROJECT / "results" / (args.name or f"fintabnet_{args.split}_{len(sample)}_seed{args.seed}")

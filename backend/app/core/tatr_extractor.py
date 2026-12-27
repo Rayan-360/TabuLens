@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+import statistics
 import sys
 from dataclasses import dataclass
 from functools import lru_cache
@@ -30,7 +31,7 @@ from typing import Callable
 os.environ.setdefault("USE_TF", "0")  # PyTorch only; skip TensorFlow if it's installed
 
 import torch
-from PIL import Image, ImageOps, ImageStat
+from PIL import Image, ImageOps
 from torchvision import transforms
 
 DETECTION_MODEL = "microsoft/table-transformer-detection"
@@ -40,8 +41,11 @@ OCR_MODEL = "microsoft/trocr-base-printed"
 DETECT_THRESHOLD = 0.7   # min score for a detected table
 STRUCT_THRESHOLD = 0.5   # min score for a row / column
 TABLE_PAD = 40           # px added around a detected table before structure recognition
-BLANK_STD = 8.0          # pixel std-dev below which a cell is treated as empty
 OCR_BATCH = 64           # max cell crops per TrOCR call
+# How a line of text is prepared for reading. All sizes are fractions of the text height.
+LINE_MARGIN = 0.1        # white border around the text
+MAX_GAP = 0.6            # empty space between words is shortened to this
+MAX_WIDTH = 14           # text wider than this is read in parts
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -64,6 +68,9 @@ def _models():
     struct = TableTransformerForObjectDetection.from_pretrained(STRUCTURE_MODEL).to(DEVICE).eval()
     ocr_proc = TrOCRProcessor.from_pretrained(OCR_MODEL)
     ocr = VisionEncoderDecoderModel.from_pretrained(OCR_MODEL).to(DEVICE).eval()
+    # The checkpoint ships with this off, which recomputes the whole text for every new token.
+    # Same output, about three times faster.
+    ocr.config.decoder.use_cache = ocr.generation_config.use_cache = True
     return det, struct, ocr_proc, ocr
 
 
@@ -175,51 +182,99 @@ def _dedupe(boxes: list[Box], axis: str) -> list[Box]:
 
 # ---------------------------------------------------------------- OCR
 
-def _text_ink(crop: Image.Image):
-    """Boolean ink mask of a cell with ruled lines (borders, underlines) removed."""
-    import numpy as np
+def _text_marks(ink, height: int) -> list[tuple[int, int]]:
+    """Left and right edge of every mark in a line of text, without its leader dots.
 
-    ink = np.asarray(crop.convert("L")) < 195
-    if ink.size == 0:
-        return ink
-    rule_rows = ink.mean(axis=1) > 0.6           # a row that is mostly ink = a horizontal rule
-    rule_cols = ink.mean(axis=0) > 0.8           # a column that is mostly ink = a vertical rule
-    ink = ink.copy()
-    ink[rule_rows, :] = False
-    ink[:, rule_cols] = False
-    return ink
-
-
-def _is_blank(crop: Image.Image) -> bool:
-    if ImageStat.Stat(crop.convert("L")).stddev[0] < BLANK_STD:
-        return True
-    return _text_ink(crop).sum() < 12              # only lines / specks, no text
-
-
-def _tighten(crop: Image.Image, margin: int = 8) -> Image.Image:
-    """Trim a cell to its text and add a white margin.
-
-    TrOCR is trained on text lines; a wide cell that is mostly white space (or that
-    includes a ruled line) makes it hallucinate words and drop decimal points.
+    Leader dots ("Net sales . . . . . 1,234") are three or more small, low marks in a row.
+    A decimal point or comma stands alone between digits, so it is kept.
     """
     import numpy as np
 
-    ink = _text_ink(crop)
+    runs = _runs(ink.sum(axis=0), min_gap=1)
+    if height <= 4 and len(runs) >= 3:
+        return []                              # a line of nothing but dots
+    is_dot = []
+    for a, b in runs:
+        ys = np.nonzero(ink[:, a:b].any(axis=1))[0]
+        is_dot.append(ys[-1] - ys[0] + 1 <= max(2, 0.3 * height)
+                      and b - a <= max(3, 0.35 * height) and ys[0] >= 0.45 * height)
+    kept, i = [], 0
+    while i < len(runs):
+        j = i
+        while j < len(runs) and is_dot[j]:
+            j += 1
+        if j - i < 3:                          # not leader dots: keep them and the mark that follows
+            j = max(j, i + 1)
+            kept += runs[i:j]
+        i = j
+    return kept
+
+
+def _line_pictures(line: Image.Image, ink) -> list[Image.Image]:
+    """One line of text and its ink mask (_table_ink) -> the picture(s) TrOCR should read, in order.
+
+    TrOCR squeezes every picture into the same small square, so space that is not text costs
+    detail: across a wide cell the digits are crushed, and with a thick border the decimal
+    points vanish. So leader dots are removed, empty gaps are shortened, the border is thin,
+    and text that is still too wide is read in parts, split between words.
+    A line of nothing but dots has no text, so it gives no picture.
+    """
+    import numpy as np
+
     ys, xs = np.nonzero(ink)
-    if len(xs):
-        crop = crop.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
-    return ImageOps.expand(crop, border=margin, fill="white")
+    if not len(xs):
+        return [line]
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
+    line, ink, height = line.crop((x0, y0, x1, y1)), ink[y0:y1, x0:x1], y1 - y0
+
+    words: list[list[int]] = []
+    for a, b in _text_marks(ink, height):
+        if words and a - words[-1][1] < max(2, 0.25 * height):
+            words[-1][1] = b
+        else:
+            words.append([a, b])
+
+    max_gap = max(3, round(MAX_GAP * height))
+    margin = max(1, round(LINE_MARGIN * height))
+    parts: list[list[tuple[int, int, int]]] = []   # each part: (left edge in the part, a, b)
+    for a, b in words:
+        if parts:
+            left, _, prev_b = parts[-1][-1]
+            left += prev_b - parts[-1][-1][1] + min(max_gap, a - prev_b)
+            if left + b - a <= MAX_WIDTH * height:
+                parts[-1].append((left, a, b))
+                continue
+        parts.append([(0, a, b)])
+
+    pictures = []
+    for part in parts:
+        left, a, b = part[-1]
+        pic = Image.new("RGB", (left + b - a + 2 * margin, height + 2 * margin), "white")
+        for left, a, b in part:
+            pic.paste(line.crop((a, 0, b, height)), (margin + left, margin))
+        pictures.append(pic)
+    return pictures
 
 
 def _ocr(crops: list[Image.Image]) -> list[tuple[str, float]]:
-    """TrOCR a batch of cell crops -> [(text, confidence 0-1)]."""
+    """TrOCR a batch of text-line pictures -> [(text, confidence 0-1)]."""
     if len(crops) > OCR_BATCH:                 # big tables: bounded GPU memory per call
-        return [r for i in range(0, len(crops), OCR_BATCH) for r in _ocr(crops[i:i + OCR_BATCH])]
+        # A batch takes as long as its longest text, so pictures of similar width go together.
+        order = sorted(range(len(crops)), key=lambda i: crops[i].width / crops[i].height)
+        out: list[tuple[str, float]] = [("", 0.0)] * len(crops)
+        for n in range(0, len(order), OCR_BATCH):
+            batch = order[n:n + OCR_BATCH]
+            for i, result in zip(batch, _ocr([crops[i] for i in batch])):
+                out[i] = result
+        return out
     if not crops:
         return []
     _, _, proc, ocr = _models()
-    pixel_values = proc(images=crops, return_tensors="pt").pixel_values.to(DEVICE)
-    with torch.no_grad():
+    # channels_last is stated because it cannot be guessed for a picture 1 or 3 pixels tall.
+    pixel_values = proc(images=crops, return_tensors="pt",
+                        input_data_format="channels_last").pixel_values.to(DEVICE)
+    # Half precision on the GPU: about three times faster, and almost always the same text.
+    with torch.no_grad(), torch.autocast(DEVICE, dtype=torch.float16, enabled=DEVICE == "cuda"):
         gen = ocr.generate(
             pixel_values, max_new_tokens=32,
             output_scores=True, return_dict_in_generate=True,
@@ -227,7 +282,7 @@ def _ocr(crops: list[Image.Image]) -> list[tuple[str, float]]:
     texts = proc.batch_decode(gen.sequences, skip_special_tokens=True)
 
     # Confidence = geometric mean of the chosen tokens' probabilities.
-    logp = torch.stack(gen.scores, dim=1).log_softmax(-1)          # (batch, steps, vocab)
+    logp = torch.stack(gen.scores, dim=1).float().log_softmax(-1)          # (batch, steps, vocab)
     gen_tokens = gen.sequences[:, 1:1 + logp.shape[1]]             # drop decoder start token
     token_logp = logp.gather(-1, gen_tokens.unsqueeze(-1)).squeeze(-1)
     pad_id = proc.tokenizer.pad_token_id
@@ -264,18 +319,63 @@ def clean_cell(text: str) -> str:
     return _THOUSANDS_RE.sub(lambda m: m.group().replace(".", ","), t)
 
 
-def _split_lines(cell: Image.Image) -> list[Image.Image]:
-    """A wrapped cell ('Net cash provided by / operating activities') -> one crop per text line.
+def _run_lengths(mask):
+    """For every True pixel, the length of the unbroken horizontal run it is part of."""
+    import numpy as np
 
-    TrOCR reads a single line; a two-line crop comes back as garbage.
+    ahead = np.zeros(mask.shape, dtype=np.int32)
+    run = np.zeros(mask.shape[0], dtype=np.int32)
+    for x in range(mask.shape[1]):
+        run = (run + 1) * mask[:, x]
+        ahead[:, x] = run
+    for x in range(mask.shape[1] - 2, -1, -1):
+        both = mask[:, x] & mask[:, x + 1]
+        ahead[both, x] = ahead[both, x + 1]
+    return ahead
+
+
+def _table_ink(crop: Image.Image, row_height: float):
+    """Boolean ink mask of a whole table without its ruled lines.
+
+    A stroke much longer than a row is tall is a border or an underline: no letter has one.
     """
     import numpy as np
 
-    ink = _text_ink(cell)
-    spans = [(a, b) for a, b in _runs(ink.sum(axis=1), min_gap=3) if b - a >= 5]
-    if len(spans) <= 1:
-        return [cell]
-    return [cell.crop((0, max(0, a - 2), cell.width, min(cell.height, b + 2))) for a, b in spans]
+    ink = np.asarray(crop.convert("L")) < 195
+    longest = max(24.0, 1.5 * row_height)
+    return ink & (_run_lengths(ink) < longest) & (_run_lengths(ink.T).T < longest)
+
+
+def _column_lines(ink, rows: list[tuple[float, float]]) -> list[list[tuple[int, int]]]:
+    """Ink of one column + the rows' (top, bottom) -> each row's text lines, as (top, bottom).
+
+    The rows found by the model are often a few pixels off, which slices through numbers. So
+    the text lines come from the ink, and each whole line goes to the row it overlaps most.
+    A wrapped cell simply gets several lines (TrOCR reads one line at a time).
+    """
+    import numpy as np
+
+    profile = ink.sum(axis=1)
+    smallest = 3                     # px; not tied to the row height, as a row may hold many lines
+    out: list[list[tuple[int, int]]] = [[] for _ in rows]
+    lines = [(a, b) for a, b in _runs(profile, min_gap=2) if b - a >= smallest]
+    if not lines:
+        return out
+    usual = np.median([b - a for a, b in lines])
+    for a, b in lines:
+        overlap = [min(b, y1) - max(a, y0) for y0, y1 in rows]
+        if max(overlap) <= 0:
+            continue
+        if b - a <= 1.7 * usual:
+            out[int(np.argmax(overlap))].append((a, b))
+            continue
+        # Several lines that touch each other: the row edges are the only guide.
+        for r, (y0, y1) in enumerate(rows):
+            top, bottom = max(a, int(y0)), min(b, int(y1))
+            if bottom - top >= smallest:
+                out[r] += [(top + u, top + v) for u, v in _runs(profile[top:bottom], min_gap=2)
+                           if v - u >= smallest]
+    return out
 
 
 TextFn = Callable[[tuple[float, float, float, float]], "str | None"]
@@ -293,31 +393,43 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
     rows = _dedupe([p for p in parts if p.label == "table row"], "y")
     cols = _dedupe([p for p in parts if p.label == "table column"], "x")
 
-    # Cell = intersection of a row box and a column box.
-    cell_crops, positions = [], []
     cells = [["" for _ in cols] for _ in rows]
     conf = [[1.0 for _ in cols] for _ in rows]
-    ox, oy = offset
-    for r, row in enumerate(rows):
-        for c, col in enumerate(cols):
-            box = (col.x0, row.y0, col.x1, row.y1)
-            if box[2] - box[0] < 4 or box[3] - box[1] < 4:
-                continue
-            if text_fn is not None:
-                # Digital PDF: the exact text is in the file, no OCR needed.
-                cells[r][c] = text_fn((box[0] + ox, box[1] + oy, box[2] + ox, box[3] + oy)) or ""
-                continue
-            cell = crop.crop(box)
-            if _is_blank(cell):
-                continue
-            for line in _split_lines(cell):
-                if not _is_blank(line):
-                    cell_crops.append(_tighten(line))
-                    positions.append((r, c))
+    if not rows or not cols:
+        return cells, conf
+
+    if text_fn is not None:
+        # Digital PDF: the exact text is in the file, no OCR needed.
+        ox, oy = offset
+        for r, row in enumerate(rows):
+            for c, col in enumerate(cols):
+                if col.x1 - col.x0 >= 4 and row.y1 - row.y0 >= 4:
+                    cells[r][c] = text_fn((col.x0 + ox, row.y0 + oy, col.x1 + ox, row.y1 + oy)) or ""
+        return cells, conf
+
+    ink = _table_ink(crop, statistics.median(row.y1 - row.y0 for row in rows))
+    spans = [(max(0, int(col.x0)), min(crop.width, int(col.x1))) for col in cols]
+    lines = [_column_lines(ink[:, x0:x1], [(row.y0, row.y1) for row in rows]) if x1 - x0 >= 4
+             else [[] for _ in rows] for x0, x1 in spans]                       # [column][row]
+    # A row without a single line of text is not a row: the model sometimes finds one too many.
+    kept = [r for r in range(len(rows)) if any(col_lines[r] for col_lines in lines)]
+    cells, conf = [cells[r] for r in kept], [conf[r] for r in kept]
+
+    pictures, positions = [], []
+    for c, (x0, x1) in enumerate(spans):
+        for r, old_r in enumerate(kept):
+            for top, bottom in lines[c][old_r]:
+                top, bottom = max(0, top - 1), min(crop.height, bottom + 1)
+                line_ink = ink[top:bottom, x0:x1]
+                if line_ink.sum() < 12:                 # specks, no text
+                    continue
+                found = _line_pictures(crop.crop((x0, top, x1, bottom)), line_ink)
+                pictures += found
+                positions += [(r, c)] * len(found)
 
     # Lines of one cell are joined; the cell's confidence is its weakest line's.
     texts: dict[tuple[int, int], list[str]] = {}
-    for (r, c), (text, p) in zip(positions, _ocr(cell_crops)):
+    for (r, c), (text, p) in zip(positions, _ocr(pictures)):
         texts.setdefault((r, c), []).append(text)
         conf[r][c] = min(conf[r][c], p)
     for (r, c), parts in texts.items():
@@ -424,8 +536,14 @@ def extract_lines_below(image: Image.Image, table_bbox: list[int],
         return [[{"text": text_fn((x0 + a, y0 + b, x0 + c, y0 + d)) or "", "confidence": 1.0, "x0": x0 + a}
                  for a, b, c, d in line] for line in lines]
 
-    crops = [_tighten(region.crop(box)) for line in lines for box in line]
-    texts = iter(_ocr(crops))
+    if not lines:
+        return []
+    text_ink = _table_ink(region, statistics.median(line[0][3] - line[0][1] for line in lines))
+    pictures = [_line_pictures(region.crop(box), text_ink[box[1]:box[3], box[0]:box[2]])
+                for line in lines for box in line]
+    results = iter(_ocr([p for ps in pictures for p in ps]))
+    texts = iter([(" ".join(t for t, _ in read if t), min((c for _, c in read), default=1.0))
+                  for read in ([next(results) for _ in ps] for ps in pictures)])
     out = []
     for line in lines:
         row = []
