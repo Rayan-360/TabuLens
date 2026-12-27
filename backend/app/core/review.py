@@ -3,7 +3,7 @@
 States (design: "human-in-the-loop verification is triggered for low-confidence
 or failed validation cases"):
   verified      - every check passed and every number was read confidently
-  needs_review  - a check failed, or some numbers were read with low confidence
+  needs_review  - a check failed, some numbers were read with low confidence, or the text is very small
   unverified    - nothing to check against (no totals); a person should glance at it
 
 The result is returned with the extraction immediately; the review happens later,
@@ -57,6 +57,9 @@ def assess(table: dict, validation: dict) -> dict:
     if issues:
         reasons.append(f"{len(issues)} arithmetic check{'s' if len(issues) > 1 else ''} failed.")
 
+    if table.get("small_text"):
+        reasons.append("The text in this picture is very small, so many numbers may be wrong. Try a larger picture.")
+
     low = _low_confidence_cells(table)
     if low:
         named = ", ".join(f"{x['where']} = {x['value']} ({x['confidence']:.0%})" for x in low[:MAX_LISTED])
@@ -85,6 +88,8 @@ def _self_check() -> None:
     assert assess(gen, {"issues": [], "checks": [{"ok": True}]})["state"] == "verified"
     assert assess(gen, {"issues": [], "checks": []})["state"] == "unverified"
     assert assess(gen, {"issues": [{"x": 1}], "checks": [{"ok": False}]})["state"] == "needs_review"
+    small = assess({**gen, "small_text": True}, {"issues": [], "checks": [{"ok": True}]})
+    assert small["state"] == "needs_review" and "very small" in small["reasons"][0]
     inv = {"line_items": [{"qty": 2, "unit_price": 5, "line_total": 10,
                            "confidence": {"qty": 1, "unit_price": 0.5, "line_total": 1}}],
            "totals_confidence": {"grand_total": 0.99}}

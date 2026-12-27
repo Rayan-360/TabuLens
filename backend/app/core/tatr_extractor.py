@@ -24,6 +24,7 @@ import os
 import re
 import statistics
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Callable
@@ -31,7 +32,7 @@ from typing import Callable
 os.environ.setdefault("USE_TF", "0")  # PyTorch only; skip TensorFlow if it's installed
 
 import torch
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 from torchvision import transforms
 
 DETECTION_MODEL = "microsoft/table-transformer-detection"
@@ -43,6 +44,7 @@ STRUCT_THRESHOLD = 0.5   # min score for a row / column
 TABLE_PAD = 40           # px added around a detected table before structure recognition
 OCR_BATCH = 64           # max cell crops per TrOCR call
 # How a line of text is prepared for reading. All sizes are fractions of the text height.
+MIN_TEXT_HEIGHT = 6      # px; below this there is too little detail to read reliably
 LINE_MARGIN = 0.1        # white border around the text
 MAX_GAP = 0.6            # empty space between words is shortened to this
 MAX_WIDTH = 14           # text wider than this is read in parts
@@ -334,14 +336,37 @@ def _run_lengths(mask):
     return ahead
 
 
+def _spread(image: Image.Image, kind, steps: int) -> Image.Image:
+    for _ in range(steps):
+        image = image.filter(kind(3))
+    return image
+
+
+def _ink(crop: Image.Image, row_height: float):
+    """Boolean ink mask: pixels clearly darker than the background around them.
+
+    Pale text (light blue, grey) is far closer to its background than black text, so near pale
+    text a smaller difference counts. Everywhere else it would only add picture noise.
+    """
+    import numpy as np
+
+    grey = crop.convert("L")
+    # Fill in everything thinner than about 2/3 of a row: letters go, shaded rows stay.
+    steps = max(9, round(row_height / 3))
+    background = _spread(_spread(grey, ImageFilter.MaxFilter, steps), ImageFilter.MinFilter, steps)
+    contrast = np.clip(np.asarray(background).astype(int) - np.asarray(grey), 0, 255).astype(np.uint8)
+    strongest = np.asarray(_spread(Image.fromarray(contrast), ImageFilter.MaxFilter, 8))   # nearby
+    pale = (strongest >= 60) & (strongest < 130)
+    dark = np.asarray(grey) < 195                # on a tinted background, letters stand out less
+    return contrast >= np.where(pale | dark, 30, 60)
+
+
 def _table_ink(crop: Image.Image, row_height: float):
     """Boolean ink mask of a whole table without its ruled lines.
 
     A stroke much longer than a row is tall is a border or an underline: no letter has one.
     """
-    import numpy as np
-
-    ink = np.asarray(crop.convert("L")) < 195
+    ink = _ink(crop, row_height)
     longest = max(24.0, 1.5 * row_height)
     return ink & (_run_lengths(ink) < longest) & (_run_lengths(ink.T).T < longest)
 
@@ -378,12 +403,120 @@ def _column_lines(ink, rows: list[tuple[float, float]]) -> list[list[tuple[int, 
     return out
 
 
+# ---------------------------------------------------------------- rows
+
+SLICE_ROWS = (10, 15)    # long tables are looked at again in slices of about this many rows
+LONG_TABLE = 15          # rows; shorter tables are read well in one go
+SLICE_OVERLAP = 3        # rows shared by neighbouring slices
+SAME_ROW_WEIGHT = 1.5    # one box says "same row", but two boxes say "different rows"
+
+Votes = list[tuple[float, float, float]]       # (top, bottom, score) of every row box
+
+
+def _slice_votes(crop: Image.Image, rows: list[Box]) -> Votes:
+    """Row boxes the structure model finds in overlapping slices of a long table.
+
+    The model is much weaker on long tables: on FinTabNet dev it gets the number of rows wrong
+    in 5% of tables with up to 10 rows, and in most of those with more than 40.
+    """
+    _, struct, _, _ = _models()
+    votes: Votes = []
+    for size in SLICE_ROWS:
+        n = -(-len(rows) // size)
+        if n < 2:
+            continue
+        for k in range(n):
+            first = max(0, round(k * len(rows) / n) - SLICE_OVERLAP)
+            last = min(len(rows), round((k + 1) * len(rows) / n) + SLICE_OVERLAP) - 1
+            top = 0 if first == 0 else int(rows[first].y0)
+            bottom = crop.height if last == len(rows) - 1 else int(rows[last].y1)
+            part = ImageOps.expand(crop.crop((0, top, crop.width, bottom)), border=(0, TABLE_PAD), fill="white")
+            for b in _run_detr(struct, part, _STRUCT_TF, STRUCT_THRESHOLD):
+                y0, y1 = b.y0 + top - TABLE_PAD, b.y1 + top - TABLE_PAD
+                cut = (first > 0 and y0 < top + 4) or (last < len(rows) - 1 and y1 > bottom - 4)
+                if b.label == "table row" and not cut:
+                    votes.append((y0, y1, b.score))
+    return votes
+
+
+def _voted_rows(profile, rows: list[Box], votes: Votes) -> list[tuple[float, float]]:
+    """Rows built from the real text lines: neighbouring lines are one row if the boxes say so.
+
+    profile is the ink per pixel row of the whole table. Lines that touch are parted at the
+    edges of the model's rows. The rows returned meet halfway between their lines.
+    """
+    lo, hi = min(r.y0 for r in rows), max(r.y1 for r in rows)
+    found = [(a, b) for a, b in _runs(profile, min_gap=1) if b - a >= 3 and lo - 3 <= (a + b) / 2 <= hi + 3]
+    if not found:
+        return [(r.y0, r.y1) for r in rows]
+    usual = statistics.median(b - a for a, b in found)
+    lines: list[tuple[int, int]] = []
+    for a, b in found:
+        start = a
+        if b - a > 1.7 * usual:
+            for cut in sorted({int(r.y0) for r in rows if a + 0.4 * usual < r.y0 < b - 0.4 * usual}):
+                if cut - start >= 0.5 * usual:
+                    lines.append((start, cut))
+                    start = cut
+        lines.append((start, b))
+
+    groups = [[lines[0]]]
+    for line in lines[1:]:
+        above, here = sum(groups[-1][-1]) / 2, sum(line) / 2
+        same = sum(s for y0, y1, s in votes if y0 <= above and here <= y1)
+        apart = sum(s for y0, y1, s in votes if (y0 <= above <= y1) != (y0 <= here <= y1))
+        if same * SAME_ROW_WEIGHT > apart:
+            groups[-1].append(line)
+        else:
+            groups.append([line])
+    edges = [lo] + [(a[-1][1] + b[0][0]) / 2 for a, b in zip(groups, groups[1:])] + [hi]
+    edges[0], edges[-1] = min(lo, groups[0][0][0]), max(hi, groups[-1][-1][1])
+    return list(zip(edges, edges[1:]))
+
+
+_ONE_NUMBER_RE = re.compile(r"[\s$\u20ac\u00a3(+-]*\d[\d,.]*\s*[)%]*\s*")
+_NO_VALUE_RE = re.compile(r"[\s$.:]*[-\u2013\u2014]+[\s%]*")          # a dash stands for "nothing"
+_DIGIT_RE = re.compile(r"\d")
+_YEAR_RE = re.compile(r"(?:19|20)\d\d")
+
+CellLine = tuple[int, int, str, float]         # (top, bottom, text, confidence)
+
+
+def _split_number_rows(grid: list[list[list[CellLine]]]) -> list[list[list[CellLine]]]:
+    """A cell holds one number, so a row whose cells hold two under each other is really two rows.
+
+    grid[row][column] is the cell's text lines. A row is split when most of its columns with
+    numbers or dashes hold the same count of them, and at least one holds real numbers. Years
+    are left alone: headings may stack them.
+    """
+    out = []
+    for row in grid:
+        stacks, real = [], False
+        for cell in row[1:]:                             # the first column holds the labels
+            values = [l for l in cell if _ONE_NUMBER_RE.fullmatch(clean_cell(l[2])) or _NO_VALUE_RE.fullmatch(l[2])]
+            if values and not all(_YEAR_RE.fullmatch(l[2].strip()) for l in values):
+                stacks.append(values)
+                real |= len(values) > 1 and all(_DIGIT_RE.search(l[2]) for l in values)
+        count = Counter(map(len, stacks)).most_common(1)[0][0] if stacks else 0
+        agree = [s for s in stacks if len(s) == count]
+        if count < 2 or not real or len(agree) * 2 <= len(stacks):
+            out.append(row)
+            continue
+        cuts = [(max(s[i][1] for s in agree) + min(s[i + 1][0] for s in agree)) / 2 for i in range(count - 1)]
+        new = [[[] for _ in row] for _ in range(len(cuts) + 1)]
+        for c, cell in enumerate(row):
+            for line in cell:
+                new[sum((line[0] + line[1]) / 2 > cut for cut in cuts)][c].append(line)
+        out += new
+    return out
+
+
 TextFn = Callable[[tuple[float, float, float, float]], "str | None"]
 
 
 def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
-               offset: tuple[float, float] = (0, 0)) -> tuple[list[list[str]], list[list[float]]]:
-    """Table crop -> (cells, confidence): structure recognition + the text of every cell.
+               offset: tuple[float, float] = (0, 0)) -> tuple[list[list[str]], list[list[float]], bool]:
+    """Table crop -> (cells, confidence, is the text too small?): structure recognition + the text of every cell.
 
     text_fn(box in page-image pixels) returns a digital PDF's own text for that box;
     offset is the crop's top-left corner in the page image. Without text_fn, cells are OCR'd.
@@ -393,48 +526,58 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
     rows = _dedupe([p for p in parts if p.label == "table row"], "y")
     cols = _dedupe([p for p in parts if p.label == "table column"], "x")
 
-    cells = [["" for _ in cols] for _ in rows]
-    conf = [[1.0 for _ in cols] for _ in rows]
     if not rows or not cols:
-        return cells, conf
+        return [["" for _ in cols] for _ in rows], [[1.0 for _ in cols] for _ in rows], False
+
+    ink = _table_ink(crop, statistics.median(row.y1 - row.y0 for row in rows))
+    spans = [(max(0, int(col.x0)), min(crop.width, int(col.x1))) for col in cols]
+    row_spans = [(row.y0, row.y1) for row in rows]
+    boxes = [(p.y0, p.y1, p.score) for p in parts if p.label == "table row"]
+    if len(rows) >= LONG_TABLE and len(boxes) > len(rows):       # its row boxes contradict each other
+        profile = ink[:, min(a for a, _ in spans):max(b for _, b in spans)].sum(axis=1)
+        row_spans = _voted_rows(profile, rows, boxes + _slice_votes(crop, rows))
 
     if text_fn is not None:
         # Digital PDF: the exact text is in the file, no OCR needed.
         ox, oy = offset
-        for r, row in enumerate(rows):
-            for c, col in enumerate(cols):
-                if col.x1 - col.x0 >= 4 and row.y1 - row.y0 >= 4:
-                    cells[r][c] = text_fn((col.x0 + ox, row.y0 + oy, col.x1 + ox, row.y1 + oy)) or ""
-        return cells, conf
+        cells = [[text_fn((col.x0 + ox, y0 + oy, col.x1 + ox, y1 + oy)) or ""
+                  if col.x1 - col.x0 >= 4 and y1 - y0 >= 4 else "" for col in cols] for y0, y1 in row_spans]
+        return cells, [[1.0 for _ in cols] for _ in cells], False
 
-    ink = _table_ink(crop, statistics.median(row.y1 - row.y0 for row in rows))
-    spans = [(max(0, int(col.x0)), min(crop.width, int(col.x1))) for col in cols]
-    lines = [_column_lines(ink[:, x0:x1], [(row.y0, row.y1) for row in rows]) if x1 - x0 >= 4
-             else [[] for _ in rows] for x0, x1 in spans]                       # [column][row]
-    # A row without a single line of text is not a row: the model sometimes finds one too many.
-    kept = [r for r in range(len(rows)) if any(col_lines[r] for col_lines in lines)]
-    cells, conf = [cells[r] for r in kept], [conf[r] for r in kept]
-
-    pictures, positions = [], []
+    pictures, owners = [], []                                    # owner: (row, column, top, bottom)
+    kept = set()
     for c, (x0, x1) in enumerate(spans):
-        for r, old_r in enumerate(kept):
-            for top, bottom in lines[c][old_r]:
-                top, bottom = max(0, top - 1), min(crop.height, bottom + 1)
-                line_ink = ink[top:bottom, x0:x1]
-                if line_ink.sum() < 12:                 # specks, no text
+        if x1 - x0 < 4:
+            continue
+        for r, lines in enumerate(_column_lines(ink[:, x0:x1], row_spans)):
+            if lines:
+                kept.add(r)
+            for top, bottom in lines:
+                y0, y1 = max(0, top - 1), min(crop.height, bottom + 1)
+                line_ink = ink[y0:y1, x0:x1]
+                if line_ink.sum() < 12:                          # specks, no text
                     continue
-                found = _line_pictures(crop.crop((x0, top, x1, bottom)), line_ink)
+                found = _line_pictures(crop.crop((x0, y0, x1, y1)), line_ink)
                 pictures += found
-                positions += [(r, c)] * len(found)
+                owners += [(r, c, top, bottom)] * len(found)
 
-    # Lines of one cell are joined; the cell's confidence is its weakest line's.
-    texts: dict[tuple[int, int], list[str]] = {}
-    for (r, c), (text, p) in zip(positions, _ocr(pictures)):
-        texts.setdefault((r, c), []).append(text)
-        conf[r][c] = min(conf[r][c], p)
-    for (r, c), parts in texts.items():
-        cells[r][c] = clean_cell(" ".join(t for t in parts if t))
-    return cells, conf
+    heights = [bottom - top for _, _, top, bottom in dict.fromkeys(owners)]
+    small = bool(heights) and statistics.median(heights) < MIN_TEXT_HEIGHT
+
+    # The parts of a very wide line are joined again; a line is as sure as its weakest part.
+    read: dict[tuple[int, int, int, int], tuple[str, float]] = {}
+    for owner, (text, p) in zip(owners, _ocr(pictures)):
+        before, q = read.get(owner, ("", 1.0))
+        read[owner] = (f"{before} {text}".strip(), min(p, q))
+
+    # A row without a single line of text is not a row: the model sometimes finds one too many.
+    grid: list[list[list[CellLine]]] = [[[] for _ in cols] for _ in row_spans]
+    for (r, c, top, bottom), (text, p) in read.items():
+        grid[r][c].append((top, bottom, text, p))
+    grid = _split_number_rows([row for r, row in enumerate(grid) if r in kept])
+    cells = [[clean_cell(" ".join(l[2] for l in cell if l[2])) for cell in row] for row in grid]
+    conf = [[min((l[3] for l in cell), default=1.0) for cell in row] for row in grid]
+    return cells, conf, small
 
 
 # ---------------------------------------------------------------- public API
@@ -442,11 +585,11 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
 def read_table(image: Image.Image) -> dict:
     """An image that is already just the table (e.g. FinTabNet crops): skip detection.
 
-    Returns {"cells", "confidence"}, the same as one entry of extract_tables().
+    Returns {"cells", "confidence", "small_text"}, the same as one entry of extract_tables().
     """
     crop = ImageOps.expand(image.convert("RGB"), border=TABLE_PAD, fill="white")
-    cells, conf = _read_crop(crop)
-    return {"cells": cells, "confidence": conf}
+    cells, conf, small = _read_crop(crop)
+    return {"cells": cells, "confidence": conf, "small_text": small}
 
 
 def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[dict]:
@@ -459,6 +602,7 @@ def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[di
       "score": float,                    # table detection confidence
       "cells": [[str, ...], ...],        # rows x columns
       "confidence": [[float, ...], ...], # per cell: TrOCR confidence, 1.0 for PDF text / blank
+      "small_text": bool,                # letters too small to read reliably
       "source": "pdf-text" | "ocr",
     }
     """
@@ -472,13 +616,14 @@ def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[di
         x0, y0 = max(0, t.x0 - TABLE_PAD), max(0, t.y0 - TABLE_PAD)
         x1, y1 = min(image.width, t.x1 + TABLE_PAD), min(image.height, t.y1 + TABLE_PAD)
         crop = image.crop((x0, y0, x1, y1))
-        cells, conf = _read_crop(crop, text_fn, (x0, y0))
+        cells, conf, small = _read_crop(crop, text_fn, (x0, y0))
 
         results.append({
             "bbox": [round(v) for v in (t.x0, t.y0, t.x1, t.y1)],
             "score": round(t.score, 3),
             "cells": cells,
             "confidence": conf,
+            "small_text": small,
             "source": "ocr" if text_fn is None else "pdf-text",
         })
     return results

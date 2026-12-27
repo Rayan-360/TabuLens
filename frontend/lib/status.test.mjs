@@ -151,3 +151,11 @@ test("a failing check that disappears is not reported as fixed", () => {
   assert.match(changeText(failing, removed), /A check that failed can no longer be run\. That doesn’t mean the problem is fixed\./);
   assert.doesNotMatch(changeText(failing, fixed), /no longer be run/);
 });
+
+test("very small text is a warning about the whole table, after the failed checks", () => {
+  const t = generic({ checks: [pass(1)], issues: [] });
+  assert.equal(tableState(t).problems.length, 0);
+  t.table = { ...t.table, small_text: true };
+  const [p] = tableState(t).problems;
+  assert.ok(p.key === null && p.kind === "low" && p.text.includes("very small"));
+});

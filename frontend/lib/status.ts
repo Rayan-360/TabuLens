@@ -208,8 +208,14 @@ function invoiceState(item: Item): TableState {
     item.analytics.anomalies.map((a) => ({ key: place(a.row, a.field), text: a.message })));
 }
 
-export const tableState = (item: Item): TableState =>
-  item.table.kind === "generic" ? genericState(item) : invoiceState(item);
+export function tableState(item: Item): TableState {
+  const s = item.table.kind === "generic" ? genericState(item) : invoiceState(item);
+  if (item.table.small_text) {
+    s.problems.splice(s.failed, 0, { id: "small-text", kind: "low", key: null,
+      text: "The text in this picture is very small, so many numbers may be wrong. Try a larger picture." });
+  }
+  return s;
+}
 
 /** Should this number look different from the ones in passing checks? Never when the count is unknown. */
 export function isShaded(s: TableState, key: string | null): boolean {

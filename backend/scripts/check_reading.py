@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from app.core.tatr_extractor import _column_lines, _table_ink
+from app.core.tatr_extractor import Box, _column_lines, _split_number_rows, _table_ink, _voted_rows
 from app.core.tatr_extractor import _line_pictures as line_pictures  # noqa: E402
 
 
@@ -120,5 +120,44 @@ d.rectangle((200, 30, 260, 31), fill="black")
 d.rectangle((210, 15, 218, 16), fill="black")
 mask = _table_ink(im, 30)
 assert not mask[30:32].any() and mask[15:17].any()
+
+# Pale text counts as text, on white and on a tinted background; faint picture noise does not.
+for back, text, found in ((255, 0, True), (255, 180, True), (225, 60, True), (255, 235, False)):
+    im = Image.new("RGB", (80, 30), (back,) * 3)
+    ImageDraw.Draw(im).rectangle((30, 10, 33, 20), fill=(text,) * 3)
+    assert _table_ink(im, 20).any() == found, (back, text)
+# The soft edge of a pale letter is kept, the same grey beside a black one is not.
+for text, found in ((180, True), (0, False)):
+    im = Image.new("RGB", (80, 30), "white")
+    ImageDraw.Draw(im).rectangle((30, 10, 33, 20), fill=(text,) * 3)
+    ImageDraw.Draw(im).rectangle((34, 10, 34, 20), fill=(215,) * 3)
+    assert _table_ink(im, 20)[15, 34] == found, text
+
+# Rows are built from the text lines, and the boxes vote on which lines belong together.
+profile = np.zeros(120, dtype=int)
+for y in (10, 30, 50, 70):
+    profile[y:y + 10] = 5
+wrong = [Box("table row", 0.9, 0, a, 80, b) for a, b in ((5, 45), (45, 65), (65, 85))]     # joins the first two
+votes = [(b.y0, b.y1, b.score) for b in wrong] + [(5, 25, 0.9), (25, 45, 0.9), (5, 25, 0.8), (25, 45, 0.8)]
+assert _voted_rows(profile, wrong, votes) == [(5, 25), (25, 45), (45, 65), (65, 85)]
+assert len(_voted_rows(profile, wrong, votes[:3])) == 3, "nobody disagrees: the two lines stay one row"
+
+
+def split(*row):
+    """Each cell is a list of texts, one per line, 20 pixels apart."""
+    grid = [[[(20 * i, 20 * i + 10, t, 1.0) for i, t in enumerate(cell)] for cell in row]]
+    return [[[l[2] for l in cell] for cell in r] for r in _split_number_rows(grid)]
+
+
+# Two numbers under each other are two rows, and the labels go with them.
+assert split(["Rent", "Tax"], ["1,200", "(35)"], ["$ 900", "4.5%"]) == [
+    [["Rent"], ["1,200"], ["$ 900"]], [["Tax"], ["(35)"], ["4.5%"]]]
+# Dashes count as values, and one misread column does not stop the rest.
+assert len(split(["Interest", "Refinancing"], ["678,155", "6,300"], ["-", "-"], ["6,943", "g6 x"])) == 2
+assert len(split(["Interest", "Refinancing"], ["-", "-"], ["-", "-"])) == 1, "dashes alone prove nothing"
+# One number beside a wrapped label is one row. So are stacked headings and years.
+for same in ((["Net cash from", "operations"], ["1,200"]), (["Year ended", "December 31,"], ["2012", "2011"]),
+             (["A", "B"], ["1", "2"], ["7"]), (["1", "2"], ["Rent"])):
+    assert split(*same) == [[list(c) for c in same]]
 
 print("reading: all checks passed")

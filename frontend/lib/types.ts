@@ -23,6 +23,7 @@ export interface InvoiceTable {
   tax?: number;
   grand_total?: number;
   totals_confidence?: Record<string, number>;
+  small_text?: boolean;
   _provider?: string;
 }
 
@@ -31,6 +32,7 @@ export interface GenericTable {
   kind: "generic";
   cells: string[][];
   confidence: number[][];
+  small_text?: boolean;         // letters too small to read reliably
   _provider?: string;
 }
 
