@@ -22,7 +22,7 @@ _ADVICE = re.compile(
 # Words that turn one line into a different one. When a question has one of these and the row
 # does not, the row is another line, however sure the model is.
 _KINDS = [re.compile(p, re.I) for p in (
-    r"\b(before|pre-?)\W*(income )?tax", r"\b(after|post-?|net of)\W*(income )?tax", r"\bper\b.*\b(share|unit)|\beps\b", r"\bgross\b", r"\boperating\b",
+    r"\bpre-?\W*tax|\bbefore\b[^.;]{0,45}?\btax", r"\b(after|post-?|net of)\W*(income )?tax", r"\bper\b.*\b(share|unit)|\beps\b", r"\bgross\b", r"\boperating\b",
     r"\bdiluted\b", r"\bbasic\b", r"\b(non-?current|long-?\s?term)\b", r"(?<!non-)(?<!non )\b(current|short-?\s?term)\b", r"\bdeferred\b",
     r"\bdiscontinued\b", r"\bcontinuing\b", r"\beffective\b", r"\bstatutory\b", r"\bcomprehensive\b", r"\battributable\b",
     r"\b(rate|margin|percent(age)?)\b|%", r"\bother\b", r"\badjusted\b", r"\bassets?\b", r"\bliabilit(y|ies)\b", r"\b(opening|beginning)\b", r"\b(closing|ending|end of)\b",

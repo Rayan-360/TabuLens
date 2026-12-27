@@ -67,7 +67,7 @@ def _in_tables(tables: list[dict]) -> set[str]:
 
 def tidy(question: str, load) -> tuple[str, list[tuple[str, str]]]:
     """-> (the question with slips and short forms put right, [(typed, read as)] for words only the tables have)"""
-    typed = {w for w in search._words(question) if not w.isdigit()}
+    typed = {w for w in search._words(re.sub(r"\br ?& ?d\b", " ", question, flags=re.I)) if not w.isdigit()}
     if not typed - KNOWN and not re.search(r"\bfy", question, re.I):
         return question, []
     here = _in_tables(load())

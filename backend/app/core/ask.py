@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from typing import Callable
 
-from app.core import brief, calc, guard, parts, plan as planner, records, search, wording
+from app.core import brief, calc, guard, locate, parts, plan as planner, records, search, wording
 from app.core.analytics import _KEY_ROWS, _label
 
 OLLAMA = "http://127.0.0.1:11434"
@@ -343,6 +343,9 @@ def _find_row(asked: str, item: str, rows: list[dict], used, choose, confirm) ->
     exact = [r for r in rows if _named(asked, item, r["label"])] or [r for r in rows if _is_total(item, r["label"])]
     if exact:
         return _merge(exact, used)[0], True        # named exactly: no model needed
+    named = [] if len(brief.meaning(item) or []) > 1 else locate.same_line(item, rows)       # plain "profit" is several lines
+    if named and len({(r["document_id"], _label(r["label"])) for r in named}) == 1:
+        return _merge(named, used)[0], not locate.extra(set(locate.words(item)), named[0])
     question = f"What was {item}?"
     options = [{"row": r, "value": _best(r["values"])} for r in rows]
     try:
@@ -471,6 +474,11 @@ def answer(question: str, load, *args, **kwargs) -> dict:
     asked = parts.split(question, load())
     out = asked and _together(question, [(name, _answer(q, load, *args, **kwargs)) for name, q in asked]) or _answer(question, load, *args, **kwargs)
     out.setdefault("choices", [])
+    if out["state"] == "not_found" and not out["choices"]:       # the thing is there, but in several documents
+        fits, _ = locate.find(question, search.rows_of(load()))
+        out["choices"] = _pick_document(question, [_fact(r, v) for r, v in fits])
+        if out["choices"]:
+            out["message"] = "Several documents have this. Choose one."
     if fewer and out["answers"]:
         out["message"] = f"{fewer} {out['message']}".strip()
     if guessed and out["answers"]:                 # a name we had to guess: say so, and don't sound sure
@@ -557,6 +565,10 @@ def _answer(question: str, load: Callable[[], list[dict]],
     lists = [t for t in saved if records.view(t)]
     if not lists:
         return _from_reports(question, load, choose, confirm, sort, empty)
+    if not any(v.guide for v in records.views(lists)):      # rows and columns of some other kind of table
+        found = _by_heading(question, load)
+        if found and found["state"] == "answered" and len(found["answers"]) == 1:
+            return {**empty, **found}
     ids = {t["item"]["id"] for t in lists}
     reports = [t for t in saved if t["item"]["id"] not in ids]
     sure, other = _from_lists(question, lists, group, len({t["document_id"] for t in saved}) > 1, alone=not reports)
@@ -631,6 +643,10 @@ def _from_lists(question: str, tables: list[dict], group, several: bool, alone: 
 
 def _from_reports(question: str, load, choose, confirm, sort, empty: dict) -> dict:
     """Named lines against years, as company reports print them."""
+    found = _by_heading(question, load)
+    if found:
+        return {**empty, **found}
+
     def no_model(*_):
         raise ModelUnavailable("")
     first = _precise(question, load, no_model, no_model)
@@ -642,6 +658,8 @@ def _from_reports(question: str, load, choose, confirm, sort, empty: dict) -> di
     wanted = None if p and p.op == "ratio" or _rate_of(question, item) else brief.meaning(item)
     if wanted:
         made = _brief(question, load, wanted=wanted)
+        if made and re.match(r"total\b", item, re.I) and not any(re.search(r"\btotal\b", f["label"], re.I) for f in made["answers"]) and len(made["answers"]) > 1:
+            made.update(state="possible", message=f"“{_short(item, 80)}” isn’t in the saved tables. These are parts of it.")
         if made:
             return {**empty, **made}
     if any(search.covers(item, r) for r in search.search(question, load(), ROWS)):
@@ -716,6 +734,31 @@ def _brief(question: str, load, wanted: list[str] | None = None, topic: str = ""
     return None
 
 
+def _by_heading(question: str, load) -> dict | None:
+    """The number whose row, section and column together explain every word of the question."""
+    if re.match(r"\s*(can|could|is|are|does|do|did|has|have|why)\b", question, re.I) or len(brief.meaning(planner.item_of(question)) or []) > 1:
+        return None                                # not one number: yes or no, a reason, or a word for several lines
+    rows = [r for r in search.rows_of(load()) if not guard.is_order(r["label"])]
+    cells, sure = locate.find(question, rows)
+    found = list({id(r): r for r, _ in cells}.values())
+    if not found or len({r["document_id"] for r in found}) > 1:
+        return None
+    if len(found) > 1:
+        try:
+            found = _merge(found, lambda row: {v["year"] or v["column"]: v for r, v in cells if r is row})
+        except _NoAnswer:
+            return None
+    # The same line in another table of this document has to agree.
+    kept = {v["year"] or v["column"]: v for r, v in cells if r is found[0]}
+    for r in rows:
+        if r["document_id"] == found[0]["document_id"] and r["table_id"] != found[0]["table_id"] and _label(r["label"]) == _label(found[0]["label"]) and any(
+                (k := v["year"] or v["column"]) in kept and calc.number(kept[k]) != calc.number(v) for v in r["values"]):
+            return None
+    answers = [_fact(r, v) for r, v in cells if r is found[0]]
+    return {"state": "answered" if sure else "possible", "answers": answers, "message": _elsewhere(found[0], rows) if sure else
+            "This may not be exactly what you asked for. Check the row name and the table."}
+
+
 def _precise(question: str, load, choose, confirm) -> dict:
     """The numbers of rows the question names, looked up or calculated with."""
     p = planner.plan(question)
@@ -775,6 +818,8 @@ def _look_up(question: str, load: Callable[[], list[dict]], choose, confirm) -> 
                 near = [now.get((row["table_id"], options[i]["value"]["key"])) for i in picked]
                 return {"state": "not_found", "message": _missing(wanted), "answers": [], "related": [f for f in near if f]}
             state, message = "possible", "This may not be exactly what you asked for. Check the row name and the table."
+        elif locate.extra(set(locate.words(wanted)), row) is None:       # "per share", "before tax": a word that names another line
+            state, message = "possible", "This may not be exactly what you asked for. Check the row name and the table."
 
     now = {(r["table_id"], v["key"]): _fact(r, v) for r in search.rows_of(load()) for v in r["values"]}
     facts = [now.get((o["row"]["table_id"], o["value"]["key"])) for o in options]
@@ -800,6 +845,18 @@ def _look_up(question: str, load: Callable[[], list[dict]], choose, confirm) -> 
 
 
 # ---------------------------------------------------------------- self-check
+
+def _check_same_item() -> None:
+    """One item on two invoices, asked for by part of its name: choose the invoice, then get the price."""
+    def no_model(*_):
+        raise AssertionError("no model is needed")
+    made = [search._table(n, {"kind": "invoice", "line_items": [{"description": "Front and rear brake cables", "qty": 1, "unit_price": p, "line_total": p}],
+                              "subtotal": p, "tax": None, "grand_total": p}) for n, p in (("a.png", 100.0), ("b.png", 90.0))]
+    a = answer("unit price of the brake cables", lambda: made, lambda *_: [], lambda *_: False, lambda *_: "one_number")
+    assert not a["answers"] and [c["document_id"] for c in a["choices"]] == ["a.png", "b.png"], a
+    a = answer("unit price of the brake cables", lambda: made[1:], no_model, no_model, no_model)
+    assert [x["value"] for x in a["answers"]] == ["90"], a
+
 
 def _check_lists() -> None:
     """A bank statement, on its own and next to a company report. No model."""
@@ -1066,4 +1123,5 @@ def _self_check() -> None:
 
 
 if __name__ == "__main__":
+    _check_same_item()
     _self_check()

@@ -77,7 +77,7 @@ def _num(text: str) -> float | None:
     t = (text or "").strip()
     if not t:
         return None
-    if t in DASHES:
+    if t in DASHES or re.sub(r"^[\s.…$€£]+", "", t) in DASHES:         # ". . . $ —" is nothing, as "—" is
         return 0.0
     if _MONTH_RE.search(t):
         return None                               # a date ("December 31, 2003"), not an amount
@@ -96,6 +96,8 @@ def _header_like(row: list[str]) -> bool:
     if all(_is_year(c) for c in nums):
         return True
     text = " ".join(row).lower()
+    if _MONTH_RE.search(text) and all(_is_year(c) or re.fullmatch(r"\d{1,2},", c.strip()) for c in nums):
+        return True                               # "December | 31," : the comma says it is a date, not an amount
     return (all(_is_year(c) or _DAY_RE.match(c.strip()) for c in nums)
             and any(w in text for w in HEADER_WORDS))
 
@@ -176,7 +178,7 @@ def _analyse(cells: tuple[tuple[str, ...], ...]) -> Layout:
             continue
         filled = [r[c] for r in body if r[c].strip()]
         nums = [v for v in filled if _num(v) is not None]
-        if len(nums) >= 2 and len(nums) >= 0.6 * len(filled):
+        if len(nums) >= min(2, sum(any(x.strip() for x in r) for r in body)) > 0 and len(nums) >= 0.6 * len(filled):
             numeric_cols.append(c)
 
     col_names = {}
@@ -551,6 +553,7 @@ _INCOME = [
 
 
 def _self_check() -> None:
+    assert _num(". . . $ —") == 0.0 and _num(". . . 11.4") == 11.4 and _header_like(["", "December", "31,"]) and not _header_like(["December", "12", "15"])
     import copy
 
     v = validate({"cells": _BALANCE_SHEET})

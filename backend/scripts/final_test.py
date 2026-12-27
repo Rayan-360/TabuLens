@@ -39,7 +39,7 @@ def cells_of(name: str) -> dict:
 
 def size(text) -> float | None:
     """The number in a printed value, without its sign: a cost may be printed as (5) or 5."""
-    x = _num(re.sub(r"(\.\s*){2,}|[$%+\s]", "", str(text)))
+    x = _num(re.sub(r"(\.\s*){2,}|[$%+\s]", "", str(text).lstrip(" .")))
     return None if x is None else abs(x)
 
 
@@ -47,7 +47,7 @@ def right_values(spec, cells) -> list[set]:
     """What has to be shown: one set of accepted values for each number asked for."""
     kind, *args = spec
     at = lambda rc: size(cells[rc[0]][rc[1]])
-    signed = lambda rc: _num(re.sub(r"(\.\s*){2,}|[$%+\s]", "", cells[rc[0]][rc[1]]))
+    signed = lambda rc: _num(re.sub(r"(\.\s*){2,}|[$%+\s]", "", cells[rc[0]][rc[1]].lstrip(" .")))
     if kind == "cells":
         return [{at(rc)} for rc in args[0]]
     if kind == "broad":
@@ -57,6 +57,8 @@ def right_values(spec, cells) -> list[set]:
         return [{abs((new - old) / old * 100), abs(new - old)}]
     if kind == "mean":
         return [{abs(sum(map(signed, args[0])) / len(args[0]))}]
+    if kind == "times":
+        return [{at(args[0]) / at(args[1])}]
     if kind == "share":
         return [{at(args[0]) / at(args[1]) * 100}]
     return [{size(x) if size(x) is not None else x.strip().lower()} for x in args[0].split(";")]

@@ -70,6 +70,34 @@ def statuses(item: dict, layout) -> Callable[[int, int], str]:
     return status
 
 
+def _headings(cells: list[list[str]], layout) -> tuple[int, dict[int, str], str]:
+    """(first row of numbers, a name for each column, every heading of the table).
+
+    The layout names a column by the text right above it. Two things need more: a heading row with
+    digits in it ("Less than 1 Year"), and one heading over a group of columns ("Revenue" over
+    2012, 2011, 2010, next to "Earnings" over the same three years).
+    """
+    first, cols = layout.header_rows, layout.numeric_cols
+    text = lambda r, c: cells[r][c].strip() if c < len(cells[r]) else ""
+    while first < min(len(cells), 6):
+        filled = [t for c in cols if (t := text(first, c))]
+        if len(filled) < 2 or not all((re.search(r"[A-Za-z]{3}", t) or re.fullmatch(r"\d{1,2}, (19|20)\d\d|\(\w{1,3}\)", t)) and not re.fullmatch(r"[\d.,]+ (years?|months?|days?)", t) for t in filled):
+            break
+        first += 1
+    names = {c: " ".join(t for h in range(first) if (t := text(h, c))) or layout.col_names[c] for c in cols}
+    for line in range(first):                      # the row that repeats: "2012 2011 2012 2011" or "High Low High Low"
+        low = [text(line, c) for c in cols]
+        size = next((n for n in range(2, len(cols) // 2 + 1) if len(cols) % n == 0 and all(low) and len(set(low[:n])) == n
+                     and low == low[:n] * (len(cols) // n)), 0)
+        if size:
+            for at in range(0, len(cols), size):
+                group = cols[at:at + size]
+                over = " ".join(t for h in range(first) if h != line for c in group if (t := text(h, c)))
+                names.update({c: f"{over} {text(line, c)}".strip() for c in group})
+            break
+    return first, names, " ".join(t.strip() for r in cells[:first] for t in r if t.strip())
+
+
 def _generic_rows(item: dict) -> list[dict]:
     cells = item["table"]["cells"]
     layout = analyse(cells)
@@ -79,24 +107,34 @@ def _generic_rows(item: dict) -> list[dict]:
     unit = printed.pop() if len(printed) == 1 else ""              # as printed in the headings, if it is
     status = statuses(item, layout)
 
+    first, names, about = _headings(cells, layout)
+
     # A first section heading directly under the column names ("Current assets") is
     # counted as a header row by the layout: pick it up from there.
+    # "Domestic" and "Foreign" that add up to "Income before taxes" are both income.
+    parts_of = {r: layout_row.label for k in item["validation"].get("checks", []) if k["ok"] for layout_row in layout.rows
+                if layout_row.idx == k["row"] for r in k.get("inputs", [])}
+    dated = lambda text: re.search(r"\b(19|20)\d\d\b", text)          # "2016" holds for every line below it, totals too
     out, section = [], ""
     if layout.header_rows > 1:
         last = cells[layout.header_rows - 1]
         filled = [c for c, text in enumerate(last) if text.strip()]
-        if filled == [layout.label_col] and not any(w in last[layout.label_col].lower() for w in HEADER_WORDS):
+        if filled == [layout.label_col] and not (
+                any(w in last[layout.label_col].lower() for w in HEADER_WORDS) and not re.search(r"\b(19|20)\d\d\W*$", last[layout.label_col])):
             section = last[layout.label_col].strip()
     for row in layout.rows:
+        if row.idx < first:
+            continue
         if row.kind == "section":
             section = row.label
             continue
-        values = [{"key": f"{row.idx}:{c}", "column": layout.col_names[c], "value": cells[row.idx][c].strip(),
+        values = [{"key": f"{row.idx}:{c}", "column": names[c], "value": cells[row.idx][c].strip(),
                    "status": status(row.idx, c), "year": years.get(c), "unit": unit}
                   for c in layout.numeric_cols if row.vals.get(c) is not None]
         if row.label and values:
-            out.append({"label": row.label, "section": section if row.kind != "total" else "", "values": values})
-        if row.kind == "total":
+            out.append({"label": row.label, "section": section if row.kind != "total" or dated(section) else "", "values": values, "about": about, "sums_to": parts_of.get(row.idx, ""),
+                        "also": " ".join(t for c, t in enumerate(cells[row.idx]) if c != layout.label_col and c not in layout.numeric_cols)})
+        if row.kind == "total" and not dated(section):
             section = ""                           # the block is closed; do not label what follows
     return out
 
