@@ -30,7 +30,7 @@ from difflib import SequenceMatcher
 from eval_fintabnet import DEFAULT_DATA, PROJECT, load_gt  # also sets sys.path
 
 from ask_questions import GUARD_FINAL, GUARD_TUNE, NATURAL_FINAL, NATURAL_TUNE
-from record_questions import RECORD_FINAL, RECORD_TUNE, RECORD_UNSEEN
+from record_questions import RECORD_FINAL, RECORD_TUNE, RECORD_UNSEEN, WORDING_TUNE
 
 from app.core import analytics, ask, search, table_reasoner
 
@@ -381,6 +381,7 @@ def main() -> None:
         out = {"model": ask.model_name()}
         if args.set == "record-tune":
             out["record-tune"] = run_records("lists, practice", RECORD_TUNE, True)
+            out["wording"] = run_records("typos and short forms, practice", WORDING_TUNE, True)
             out["with_a_report_saved_too"] = run_records("lists, with a company report saved too", 
                 [x for x in RECORD_TUNE if "net profit" not in x[1]], True, tables[:2])      # the report does answer that one
         else:

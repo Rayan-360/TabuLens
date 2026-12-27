@@ -35,6 +35,7 @@ _MEANINGS = [
     ("net earnings|net income|net profit|bottom line|loss|losses|profit after tax", ["net_profit"]),
     ("money|make money|made money|earn|earned|money made", ["revenue", "net_profit"]),
     ("costs|cost|expenses|expense|spending|spend|outgoings", ["@expenses"]),
+    ("cost of goods sold|cost goods sold", ["cost_of_sales"]),
     ("cash|cash balance|money bank|money in bank|cash bank|cash left|cash hand", ["cash"]),
     ("debt|debts|borrowings|borrowing|loans|loan|borrowed|total debt", ["borrowings"]),
     ("owe|owes|owed", ["total_liabilities", "borrowings", "payables"]),

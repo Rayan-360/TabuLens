@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from typing import Callable
 
-from app.core import brief, calc, guard, plan as planner, records, search
+from app.core import brief, calc, guard, plan as planner, records, search, wording
 from app.core.analytics import _KEY_ROWS, _label
 
 OLLAMA = "http://127.0.0.1:11434"
@@ -439,9 +439,13 @@ def _elsewhere(row: dict, rows: list[dict]) -> str:
     return f"This is from {row['document']}. {n} other document{'s have' if n > 1 else ' has'} this row too." if n else ""
 
 
-def answer(question: str, *args, **kwargs) -> dict:
-    """See _answer. Here the same number printed in two places is offered once."""
-    out = _answer(question, *args, **kwargs)
+def answer(question: str, load, *args, **kwargs) -> dict:
+    """See _answer. Slips and short forms are put right first, and the same number printed in two places is offered once."""
+    question, guessed = wording.tidy(question.strip()[:search.MAX_QUESTION], load)
+    out = _answer(question, load, *args, **kwargs)
+    if guessed and out["answers"]:                 # a name we had to guess: say so, and don't sound sure
+        read = "I read " + ", ".join(f"“{a}” as “{b}”" for a, b in guessed) + "."
+        out.update(state="possible", message=f"{read} {out['message']}".strip())
     shown: dict[tuple, dict] = {}
     for f in out["related"]:
         shown.setdefault((_label(f["label"]), f["column"], f["value"], f["document"]), f)

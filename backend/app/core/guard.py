@@ -84,7 +84,8 @@ def _all_in(words: list[str], text: set[str]) -> bool:
 def says_the_same(item: str, row: dict) -> bool:
     """Everything asked for is in the row, and its name adds nothing that was not asked for."""
     asked = [w for w in _content(item) if w not in _DONE]
-    label = [w for w in _content(row["label"]) if not (w in _COSTS and _SPENT & set(_content(item)))]
+    label = [w for w in _content(row["label"]) if w != "total" and not (       # "operating expenses" are the total ones
+        w in _COSTS and _SPENT & set(_content(item)))]
     return bool(asked) and _all_in(asked, set(search._words(_own_text(row)))) and _all_in(label, set(asked))
 
 
