@@ -1,7 +1,7 @@
 // Run from frontend/ (Node 22.18+ reads the TypeScript directly):  node --test lib/status.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cellLabel, changeText, coverageText, findings, pageMarks, signOffText, tableState } from "./status.ts";
+import { cellLabel, changeText, coverageText, findings, isShaded, pageMarks, signOffText, tableState } from "./status.ts";
 
 const item = (table, validation, extra = {}) => ({
   id: "t", version: 1, page: 1, table, reviewed: false, reviewed_at: null, corrections: [],
@@ -19,8 +19,8 @@ const generic = (validation, extra) => item({ kind: "generic", cells: CELLS, con
 
 test("coverage counts totals and the rows they used, and nothing else", () => {
   const s = tableState(generic({ checks: [pass(1), pass(2)] }));
-  assert.deepEqual(s.coverage, { covered: 6, total: 8 });                  // Staff is in no check
-  assert.equal(coverageText(s), "6 of 8 numbers checked.");
+  assert.deepEqual(s.coverage, { covered: 6, unchecked: 2, total: 8 });    // Staff is in no check
+  assert.equal(coverageText(s), "6 of 8 numbers add up. 2 not checked.");
   assert.equal(s.cells.get("5:1").covered, false);
   assert.ok(!s.cells.has("4:1") && !s.cells.has("0:1"));                   // sections and headings are not numbers
   assert.deepEqual(s.cells.get("3:1").proofs, [{ rule: "sum of the 2 rows above", uses: ["1:1", "2:1"] }]);
@@ -38,7 +38,9 @@ test("a failed check covers nothing and never invents the rows it used", () => {
     checks: [{ row: 3, col: 1, rule: "sum", ok: false }, pass(2)],
     issues: [{ location: "cell[3][1]", row: 3, col: 1, kind: "total", expected: 41, actual: 40, message: "Should be 41." }],
   }));
-  assert.deepEqual(s.coverage, { covered: 3, total: 8 });
+  assert.deepEqual(s.coverage, { covered: 3, unchecked: 4, total: 8 });    // the failed total is neither
+  assert.ok(!isShaded(s, "3:1") && isShaded(s, "1:1"));
+  assert.match(cellLabel(s.cells.get("3:1")), /a check fails here$/);
   assert.equal(s.failed, 1);
   assert.deepEqual(s.cells.get("3:1").failed, ["Should be 41."]);
   assert.deepEqual(s.cells.get("3:1").proofs, []);
@@ -51,7 +53,7 @@ test("a number can be in a passing check and a failed one; both are kept", () =>
     issues: [{ location: "cell[3][1]", row: 3, col: 1, kind: "identity", expected: 1, actual: 2, message: "No match." }],
   })).cells.get("3:1");
   assert.ok(c.covered && c.failed.length === 1);
-  assert.match(cellLabel(c), /a check fails here.*, checked/);
+  assert.match(cellLabel(c), /a check fails here.*, adds up/);
 });
 
 test("a passing check with no recorded rows covers only its own number", () => {
@@ -67,11 +69,11 @@ test("the percentage check is not shown as a total of its last row", () => {
 
 test("no checks, no numbers and missing data are three different statements", () => {
   assert.equal(coverageText(tableState(generic({ checks: [] }))),
-    "No checks could be run. 0 of 8 numbers checked.");
+    "No checks could be run. Compare the numbers with the source.");
   assert.equal(coverageText({ coverage: { covered: 0, total: 0 }, checksRun: false }), "No numbers were read.");
   assert.equal(coverageText(tableState(generic({}))), "Passing-check count unavailable.");
   assert.equal(coverageText(tableState(generic({ checks: [pass(1)], layout: undefined }))), "Passing-check count unavailable.");
-  assert.equal(coverageText({ coverage: { covered: 1, total: 4 }, checksRun: true }), "1 of 4 numbers checked.");
+  assert.equal(coverageText({ coverage: { covered: 4, unchecked: 0, total: 4 }, checksRun: true }), "4 of 4 numbers add up.");
 });
 
 test("problems are listed once: failures, then hard to read, then unusual", () => {
@@ -105,7 +107,7 @@ test("invoice: the numbers of passing checks are covered, also a discount and a 
   const s = tableState(item({ kind: "invoice", line_items: [line(), fee], subtotal: 15, tax: 1.5, extras: [{ label: "Discount", amount: 2 }], grand_total: 14.5 },
     { checks: [lineCheck(0), totalCheck("subtotal", ["line:0:line_total", "line:1:line_total"], "sum of the line totals"),
       totalCheck("grand_total", ["total:subtotal", "total:tax", "extra:0:amount"], "subtotal + tax and the other charges")] }));
-  assert.deepEqual(s.coverage, { covered: 8, total: 8 });                  // the fee's quantity and price are not printed
+  assert.deepEqual(s.coverage, { covered: 8, unchecked: 0, total: 8 });                  // the fee's quantity and price are not printed
   assert.deepEqual(s.cells.get("extra:0:amount").usedBy.map((u) => u.key), ["total:grand_total"]);
   assert.equal(s.cells.get("extra:0:amount").where, "Discount");
   assert.equal(s.cells.get("line:0:qty").where, "Desk · Quantity");
@@ -119,7 +121,7 @@ test("invoice: a failed line leaves its inputs uncovered but not its subtotal", 
   assert.ok(s.cells.get("line:0:line_total").covered && s.cells.get("line:0:line_total").failed.length === 1);
   assert.equal(s.cells.get("total:tax").value, "");                        // a missing tax is not "0"
   assert.deepEqual(s.cells.get("total:grand_total").proofs, [{ rule: "equals the subtotal", uses: ["total:subtotal"] }]);
-  assert.deepEqual(s.coverage, { covered: 3, total: 5 });
+  assert.deepEqual(s.coverage, { covered: 3, unchecked: 2, total: 5 });
 });
 
 test("invoice: numbers that could not be read prove nothing", () => {
@@ -147,7 +149,7 @@ test("words: never 'verified', and sign-off never hides failures", () => {
 
 test("a correction reports what changed", () => {
   const s = (failed, covered) => ({ failed, cells: new Map(), coverage: { covered, total: 8 } });
-  assert.equal(changeText(s(1, 3), s(0, 6)), "Before, 1 check fails. Now, no checks fail. Numbers checked: 3 before, 6 now.");
+  assert.equal(changeText(s(1, 3), s(0, 6)), "Before, 1 check fails. Now, no checks fail. Numbers that add up: 3 before, 6 now.");
   assert.equal(changeText(s(2, 3), s(2, 3)), "Still, 2 checks fail.");
 });
 

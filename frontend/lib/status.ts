@@ -4,7 +4,7 @@
 //
 // Three separate facts, never merged into one badge:
 //   checks    what the arithmetic found
-//   coverage  how many extracted numbers are recorded in a PASSING check
+//   coverage  how many extracted numbers are recorded in a PASSING check, and how many in no check
 //   sign-off  a person's decision, which never erases the other two
 //
 // Coverage counts passing checks only. The server does not record which numbers a
@@ -44,7 +44,7 @@ export interface Problem {
 export interface TableState {
   cells: Map<string, CellState>;
   /** null when the record does not contain enough to count: never guess. */
-  coverage: { covered: number; total: number } | null;
+  coverage: { covered: number; unchecked: number; total: number } | null;
   failed: number;
   checksRun: boolean;
   problems: Problem[];          // failures first, then hard to read, then unusual
@@ -66,8 +66,8 @@ function blank(key: string, where: string, value: string): CellState {
   return { key, where, value, covered: false, failed: [], causes: [], fix: null, low: null, unusual: [], original: null, proofs: [], usedBy: [] };
 }
 
-/** Failures, hard-to-read numbers and unusual values, each listed once. */
-function finish(item: Item, cells: Map<string, CellState>, coverage: TableState["coverage"], checksRun: boolean,
+/** Failures, hard-to-read numbers and unusual values, each listed once. `numbers` is null when they can't be counted. */
+function finish(item: Item, cells: Map<string, CellState>, numbers: CellState[] | null, checksRun: boolean,
   failures: { key: string | null; text: string }[], low: { key: string; confidence: number }[],
   unusual: { key: string | null; text: string }[]): TableState {
   for (const c of item.corrections) {
@@ -90,6 +90,8 @@ function finish(item: Item, cells: Map<string, CellState>, coverage: TableState[
     if (u.key) cells.get(u.key)?.unusual.push(u.text);
     problems.push({ id: `unusual-${i}`, kind: "unusual", ...u });
   });
+  const coverage = numbers && { covered: numbers.filter((c) => c.covered).length, total: numbers.length,
+    unchecked: numbers.filter((c) => !c.covered && !c.failed.length).length };
   return { cells, coverage, failed: failures.length, checksRun, problems };
 }
 
@@ -135,12 +137,8 @@ function genericState(item: Item): TableState {
     }
   }
 
-  let coverage: TableState["coverage"] = null;
-  if (layout && checks) {
-    const numbers = [...cells.values()].filter((c) => isNumber(c.value) || c.covered);
-    coverage = { covered: numbers.filter((c) => c.covered).length, total: numbers.length };
-  }
-  return finish(item, cells, coverage, Boolean(checks?.length),
+  const numbers = layout && checks ? [...cells.values()].filter((c) => isNumber(c.value) || c.covered) : null;
+  return finish(item, cells, numbers, Boolean(checks?.length),
     issues.map((i) => ({ key: keyOf(i.row, i.col), text: i.suspect ? `${i.message} ${i.suspect}.` : i.message })),
     item.review.low_confidence.flatMap((l) => {
       const key = keyOf(l.row, l.col);
@@ -188,7 +186,7 @@ function invoiceState(item: Item): TableState {
     return cells.has(key) ? key : null;
   };
   const numbers = [...cells.values()].filter((c) => c.value);
-  return finish(item, cells, { covered: numbers.filter((c) => c.covered).length, total: numbers.length }, checks.length > 0,
+  return finish(item, cells, numbers, checks.length > 0,
     item.validation.issues.map((i) => ({ key: keyOf(i.location), text: i.message })),
     item.review.low_confidence.flatMap((l) => {
       const key = place(l.row, l.field);
@@ -231,10 +229,10 @@ export function pageMarks(item: Item, s: TableState, selected: string | null): M
   });
 }
 
-/** Should this number look different from the ones in passing checks? Never when the count is unknown. */
+/** Is this number in no check at all? Never said when the count is unknown. */
 export function isShaded(s: TableState, key: string | null): boolean {
   const cell = key ? s.cells.get(key) : undefined;
-  return s.coverage !== null && cell !== undefined && !cell.covered && isNumber(cell.value);
+  return s.coverage !== null && cell !== undefined && !cell.covered && !cell.failed.length && isNumber(cell.value);
 }
 
 /** A row's name. In a list the first column is often a date, which needs the description beside it. */
@@ -249,10 +247,10 @@ export function rowLabel(row: string[], layout: { label_col: number; numeric_col
 
 export function coverageText(s: Pick<TableState, "coverage" | "checksRun">): string {
   if (!s.coverage) return "Passing-check count unavailable.";
-  const { covered, total } = s.coverage;
+  const { covered, unchecked, total } = s.coverage;
   if (!total) return "No numbers were read.";
-  const count = `${covered} of ${total} numbers checked.`;
-  return s.checksRun ? count : `No checks could be run. ${count}`;
+  if (!s.checksRun) return "No checks could be run. Compare the numbers with the source.";
+  return `${covered} of ${total} numbers add up.${unchecked ? ` ${unchecked} not checked.` : ""}`;
 }
 
 type Facts = Pick<TableSummary, "failed" | "checks_run" | "low_confidence" | "unusual" | "corrections" | "reviewed">;
@@ -285,7 +283,7 @@ export function changeText(before: TableState, after: TableState): string {
   const fails = (n: number) => (n === 0 ? "no checks fail" : n === 1 ? "1 check fails" : `${n} checks fail`);
   const parts = [before.failed === after.failed ? `Still, ${fails(after.failed)}.` : `Before, ${fails(before.failed)}. Now, ${fails(after.failed)}.`];
   if (before.coverage && after.coverage && before.coverage.covered !== after.coverage.covered) {
-    parts.push(`Numbers checked: ${before.coverage.covered} before, ${after.coverage.covered} now.`);
+    parts.push(`Numbers that add up: ${before.coverage.covered} before, ${after.coverage.covered} now.`);
   }
   // Checks are worked out from the numbers, so an edit can make a failing check disappear
   // without passing. Never let that read as a fix.
@@ -307,6 +305,6 @@ export function cellLabel(c: CellState): string {
     c.low !== null ? "hard to read" : "",
     c.unusual.length ? "unusual value" : "",
     c.original !== null ? `corrected from ${c.original || "nothing"}` : "",
-    c.value ? (c.covered ? "checked" : "not checked") : "",
+    c.covered ? "adds up" : c.value && !c.failed.length ? "not checked" : "",
   ].filter(Boolean).join(", ");
 }

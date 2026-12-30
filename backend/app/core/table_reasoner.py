@@ -25,6 +25,7 @@ Pure, stdlib only. Run standalone to self-check:  python -m app.core.table_reaso
 from __future__ import annotations
 
 import difflib
+import itertools
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -456,6 +457,54 @@ def _check(cells: list[list[str]], conf: list[list[float]], layout: Layout) -> t
     return issues, checks
 
 
+MOST_PARTS = 40          # shortcut: a longer sum is not looked for, raise it if real tables need more
+
+
+def _more_sums(layout: Layout, checks: list[dict], issues: list[dict]) -> list[dict]:
+    """Passing checks for sums that no name or layout rule finds: a row that neighbouring rows add up to.
+
+    Numbers also add up by luck, so one match proves little. A sum counts only if it works in every column, and
+    in at least 3 of them, or in 2 when the row is also named like a total. It never reports a problem: a sum that
+    breaks somewhere is left out. Luck was measured with scripts/eval_sums.py.
+    """
+    rows = [r for r in layout.rows if r.kind in ("detail", "total")
+            and any(r.vals.get(c) is not None for c in layout.additive_cols)]
+    settled = {k["row"] for k in checks if k["ok"] and k.get("inputs")} | {i["row"] for i in issues}
+    known = {frozenset([k["row"], *k["inputs"]]) for k in checks if k["ok"] and k.get("inputs")}
+    out = []
+    # Above first: "orders - cancelled = shipped" is also "orders = cancelled + shipped", which reads oddly.
+    for where, (i, r) in itertools.product(("above", "below"), enumerate(rows)):
+        cols = [c for c in layout.additive_cols if r.vals.get(c) is not None]
+        need = 2 if r.kind == "total" else 3
+        if r.idx in settled or len({r.vals[c] for c in cols if r.vals[c]}) < need:
+            continue
+        best = None                               # (columns that prove it, parts, rule)
+        near = rows[max(0, i - MOST_PARTS):i][::-1] if where == "above" else rows[i + 1:i + 1 + MOST_PARTS]
+        total, filled = dict.fromkeys(cols, 0.0), dict.fromkeys(cols, 0)
+        for n, part in enumerate(near, start=1):
+            for c in cols:
+                v = part.vals.get(c) or 0
+                total[c] += v
+                filled[c] += v != 0
+            if n < 2:
+                continue
+            ways = [(f"sum of the {n} rows {where}", total)]
+            if where == "above":
+                ways.append((f"'{part.label}' minus the {n - 1} row{'s' if n > 2 else ''} below it",
+                             {c: 2 * (part.vals.get(c) or 0) - total[c] for c in cols}))
+            for rule, value in ways:
+                if all(abs(value[c] - r.vals[c]) <= _tolerance(layout, c, n) for c in cols):
+                    proof = len({r.vals[c] for c in cols if r.vals[c] and filled[c] >= 2})
+                    if proof >= need and (best is None or proof > best[0]):
+                        best = (proof, near[:n], rule)
+        if best and frozenset([r.idx, *(p.idx for p in best[1])]) not in known:
+            known.add(frozenset([r.idx, *(p.idx for p in best[1])]))
+            settled.add(r.idx)
+            out += [{"row": r.idx, "col": c, "rule": best[2], "ok": True,
+                     "inputs": sorted(p.idx for p in best[1] if p.vals.get(c) is not None)} for c in cols]
+    return out
+
+
 def _is_soft_total(row: Row) -> bool:
     """'Net cash from investing' or 'Operating profit' can be a result OR an input to a
     later total; only rows that say 'total' are certainly totals."""
@@ -496,6 +545,7 @@ def validate(table: dict) -> dict:
             issues, checks = new_issues, new_checks
         else:
             row.kind = "total"
+    checks = checks + _more_sums(layout, checks, issues)
 
     return {
         "status": "error" if issues else "ok",
@@ -552,7 +602,26 @@ _INCOME = [
 ]
 
 
+def _check_more_sums() -> None:
+    def extra(*rows):
+        v = validate({"cells": [["", "2025", "2024", "2023"], *rows]})
+        return v["issues"], [(k["row"], k["col"], k["inputs"]) for k in v["checks"]]
+    parts = ["Freight", "120", "115", "98"], ["Transit", "61", "70", "55"]
+    want = [(3, c, [1, 2]) for c in (1, 2, 3)]
+    assert extra(*parts, ["Railway business", "181", "185", "153"]) == ([], want)            # no word says it is a total
+    assert extra(*parts, ["Railway business", "181", "185", "154"])[1] == want               # rounded in one year
+    assert extra(*parts, ["Railway business", "181", "185", "190"]) == ([], [])              # breaks: neither proof nor alarm
+    assert extra(*parts, ["Railway business", "181", "185", ""]) == ([], [])                 # two years could be luck
+    assert extra(*parts, ["Railway business", "181", "", ""]) == ([], [])
+    assert extra(["Railway business", "181", "185", "153"], *parts, ["Bus", "7", "8", "9"], ["Tram", "3", "2", "4"],
+                 ["Road", "10", "10", "13"])[1][:3] == [(3, c, [1, 2]) for c in (1, 2, 3)]          # each sum is listed once
+    assert extra(["All", "15", "19", "24"], ["A", "4", "6", "7"], ["B", "9", "5", "8"], ["C", "2", "8", "9"])[1]
+    assert extra(["Orders", "181", "185", "153"], ["Less cancelled", "61", "70", "55"], ["Samples", "9", "8", "7"],
+                 ["Shipped", "111", "107", "91"])[1] == [(4, c, [1, 2, 3]) for c in (1, 2, 3)]
+
+
 def _self_check() -> None:
+    _check_more_sums()
     assert _num(". . . $ —") == 0.0 and _num(". . . 11.4") == 11.4 and _header_like(["", "December", "31,"]) and not _header_like(["December", "12", "15"])
     import copy
 
