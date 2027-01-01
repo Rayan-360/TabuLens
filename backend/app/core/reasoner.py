@@ -74,7 +74,7 @@ def validate(table: dict) -> dict:
             name = str(row.get("description") or "?").replace("{", "(").replace("}", ")")
             check(f"line_items[{i}]", "line", "quantity × unit price", f"line:{i}:line_total",
                   [f"line:{i}:qty", f"line:{i}:unit_price"], qty * price, total,
-                  f"Line {i + 1} ({name}): {qty} × {price} = {{expected}}, but extracted {total}.")
+                  f"Line {i + 1} ({name}): {qty} × {price} = {{expected}}, but was read as {total}.")
 
     # 2. the lines add up to the subtotal
     totals = [r.get("line_total") for r in items]
@@ -86,7 +86,7 @@ def validate(table: dict) -> dict:
     subtotal = table.get("subtotal")
     if subtotal is not None and lines is not None:
         check("subtotal", "subtotal", "sum of the line totals", "total:subtotal", line_keys, lines, subtotal,
-              f"Subtotal should equal the sum of line totals ({{expected:,.2f}}), but extracted {subtotal:,.2f}.")
+              f"Subtotal should equal the sum of line totals ({{expected:,.2f}}), but was read as {subtotal:,.2f}.")
 
     # 3. subtotal (or the lines, when none is printed) + tax + other charges = grand total
     grand, tax, extras = table.get("grand_total"), table.get("tax"), table.get("extras") or []
@@ -114,7 +114,7 @@ def validate(table: dict) -> dict:
         check("grand_total", "total", rule, "total:grand_total", uses, exact, grand,
               f"Grand total should equal {named}{' and the other charges' if extras else ''} "
               + (f"({parts} = {{expected:,.2f}})" if len(uses) > 1 and parts != f"{_cents(base):,.2f}" else "({expected:,.2f})")
-              + f", but extracted {grand:,.2f}.")
+              + f", but was read as {grand:,.2f}.")
 
     return {"status": "error" if issues else "ok", "issues": issues, "checks": checks}
 

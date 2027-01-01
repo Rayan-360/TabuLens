@@ -4,8 +4,9 @@ POST   /extract                   upload a PDF or image -> read, check and SAVE 
 GET    /documents                 saved documents, newest first, with the tables waiting for review
 GET    /documents/{id}            one saved document (same shape as /extract)
 GET    /documents/{id}/file       the original upload, as a download
+GET    /documents/{id}/excel      every table with its findings, as an Excel file (see excel.py)
 DELETE /documents/{id}            permanently delete it, its tables and its corrections
-POST   /tables/{id}/corrections   {"version", "key", "value"}: correct one cell and re-check
+POST   /tables/{id}/corrections   {"version", "key", "value"}: correct one number or row name and re-check
 PUT    /tables/{id}/reviewed      {"version", "reviewed"}: sign off, or undo it
 GET    /documents/{id}/overview    key figures, facts and warnings together; ?compare_with={id} (see overview.py)
 POST   /ask                       {"question", "document_id"?, "previous"?}: find saved numbers that answer it (see ask.py)
@@ -38,7 +39,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.core import analytics, ask, corrections, local_extractor, overview, reasoner, review, store, suggest, table_reasoner
+from app.core import analytics, ask, corrections, excel, local_extractor, overview, reasoner, review, store, suggest, table_reasoner
 
 load_dotenv()  # reads backend/.env
 
@@ -159,6 +160,15 @@ def get_file(document_id: str):
         "X-Content-Type-Options": "nosniff"})
 
 
+@app.get("/documents/{document_id}/excel")
+def get_excel(document_id: str):
+    tables = store.all_tables(document_id)
+    name = PurePath(tables[0]["document"]).stem if tables else "document"
+    return Response(excel.build(tables, overview.build(tables)["figures"]),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}.xlsx"})
+
+
 @app.delete("/documents/{document_id}", status_code=204)
 def delete_document(document_id: str):
     store.delete_document(document_id)
@@ -169,7 +179,7 @@ def delete_document(document_id: str):
 class CorrectionIn(BaseModel):
     version: int
     key: str = Field(max_length=60)
-    value: str = Field(max_length=100)
+    value: str = Field(max_length=300)
 
 
 class ReviewedIn(BaseModel):

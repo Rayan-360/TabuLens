@@ -331,7 +331,7 @@ def _check(cells: list[list[str]], conf: list[list[float]], layout: Layout) -> t
         actual = r.vals[c]
         col = layout.col_names.get(c, f"column {c + 1}")
         msg = (f"'{r.label or 'Unlabelled total'}' ({col}) should be {_fmt(expected)} "
-               f"({rule}), but extracted {_fmt(actual)}.")
+               f"({rule}), but was read as {_fmt(actual)}.")
         issue = {"location": f"cell[{r.idx}][{c}]", "row": r.idx, "col": c, "kind": kind,
                  "expected": round(expected, 2), "actual": actual, "message": msg,
                  "cells": [list(x) for x in involved or sorted({(i, c) for i in [*used, r.idx]})]}

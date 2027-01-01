@@ -258,5 +258,8 @@ export interface Overview {
   conflicts: { name: string; year: number; facts: FigurePoint[] }[];
   insights: { text: string; formula: string; provisional: boolean; table_index: number; page: number }[];
   warnings: { kind: "check" | "unusual"; message: string; table_index: number; page: number }[];
+  /** Lines largest first. `share` is null when a line is a credit or was not read. */
+  invoices: { table_index: number; page: number; grand_total: number | null; provisional: boolean;
+    lines: { name: string; amount: number; share: number | null }[] }[];
   comparison: { name: string; facts: FigurePoint[]; change: Calculation | null }[] | null;
 }

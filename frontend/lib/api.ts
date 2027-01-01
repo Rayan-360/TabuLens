@@ -38,6 +38,8 @@ export const getDocument = (id: string) => call<Doc>(`/documents/${encodeURIComp
 export const deleteDocument = (id: string) => call<void>(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const fileUrl = (id: string) => `${BASE}/documents/${encodeURIComponent(id)}/file`;
 
+export const excelUrl = (id: string) => `${BASE}/documents/${encodeURIComponent(id)}/excel`;
+
 /** Key figures, facts and warnings for a whole document, with another beside it if given. */
 export const getOverview = (id: string, compareWith: string | null) =>
   call<Overview>(`/documents/${encodeURIComponent(id)}/overview${compareWith ? `?compare_with=${encodeURIComponent(compareWith)}` : ""}`);

@@ -215,6 +215,17 @@ export function tableState(item: Item): TableState {
   return s;
 }
 
+/** A row's name, opened like a number so it can be corrected. Kept out of `cells`: it is never counted or checked. */
+export function nameState(item: Item, key: string): CellState | undefined {
+  const t = item.table, [a, i, field] = key.split(":");
+  const value = t.kind === "generic"
+    ? (Number(i) === item.validation.layout?.label_col ? t.cells[Number(a)]?.[Number(i)] : undefined)
+    : a === "line" && field === "description" ? t.line_items[Number(i)]?.description
+    : a === "extra" && field === "label" ? t.extras?.[Number(i)]?.label : undefined;
+  if (value === undefined) return undefined;
+  return { ...blank(key, "Row name", value.trim()), original: item.corrections.find((c) => c.key === key)?.from ?? null };
+}
+
 /** An outline on the picture of the page. */
 export interface Mark { key: string; box: number[]; tone: "fail" | "fix" | "used" | null; selected: boolean }
 
@@ -262,7 +273,7 @@ export function findings(f: Omit<Facts, "reviewed">): { tone: Tone; text: string
   if (f.low_confidence) out.push({ tone: "warn", text: `${plural(f.low_confidence, "number")} hard to read` });
   if (f.unusual) out.push({ tone: "warn", text: plural(f.unusual, "unusual value") });
   if (!f.checks_run) out.push({ tone: "plain", text: "No checks could be run" });
-  if (f.corrections) out.push({ tone: "plain", text: `${plural(f.corrections, "number")} corrected` });
+  if (f.corrections) out.push({ tone: "plain", text: plural(f.corrections, "correction") });
   if (!out.length) out.push({ tone: "plain", text: "No problems detected" });
   return out;
 }

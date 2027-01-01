@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError, correctCell, deleteDocument, getDocument, listDocuments, setReviewed, submitDocument,
 } from "@/lib/api";
-import { changeText, coverageText, signOffText, tableState } from "@/lib/status";
+import { changeText, coverageText, nameState, signOffText, tableState } from "@/lib/status";
 import type { Doc, DocSummary, Item, Table } from "@/lib/types";
 import { AnalyticsPage } from "./analytics";
 import { AskPage } from "./ask";
@@ -175,8 +175,9 @@ export default function Home() {
   }
 
   const correct = (documentId: string) => (item: Item, key: string, value: string) =>
-    change(documentId, () => correctCell(item, key, value), (next) =>
-      `Saved. ${changeText(tableState(item), tableState(next))} Passing doesn’t prove the new value matches the source.`);
+    change(documentId, () => correctCell(item, key, value), (next) => nameState(item, key)
+      ? `Saved. ${changeText(tableState(item), tableState(next))}`
+      : `Saved. ${changeText(tableState(item), tableState(next))} Passing doesn’t prove the new value matches the source.`);
 
   async function onDelete(id: string) {
     try {
@@ -256,9 +257,11 @@ export default function Home() {
       );
     }
     const selected = pickTable(doc, index);
+    const others = waiting.filter(({ d, t }) => d.id !== id || t.index !== selected);
+    const next = others.find(({ d }) => d.id === id) ?? others[0];        // this document first
     return (
       <div className="page full">
-        <Bench key={doc.items[selected].id} doc={doc} index={selected} saving={saving} stale={stale} notice={notice} error={changeError}
+        <Bench key={doc.items[selected].id} doc={doc} index={selected} next={next ? `#/doc/${next.d.id}/${next.t.index}` : null} saving={saving} stale={stale} notice={notice} error={changeError}
           onCorrect={correct(id)}
           onReviewed={(item, reviewed) => { change(id, () => setReviewed(item, reviewed)); }}
           onDownload={(i, format) => onDownload(doc, i, format)}

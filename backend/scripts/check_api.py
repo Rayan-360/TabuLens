@@ -97,6 +97,8 @@ def main() -> None:
     assert [i["page"] for i in pdf["items"]] == [2, 3] and set(pdf["page_images"]) == {"2", "3"}
     inv = code(upload(IMGS / "invoice_error.png", "invoice.png", "image/png"), 200).json()["items"][0]
     r = code(c.post(f"/tables/{inv['id']}/corrections", json={"version": 1, "key": "line:2:unit_price", "value": "75"}), 200).json()
+    named = code(c.post(f"/tables/{inv['id']}/corrections", json={"version": 2, "key": "line:2:description", "value": "Monitor arm"}), 200).json()
+    assert named["table"]["line_items"][2]["description"] == "Monitor arm" and named["validation"]["status"] == "ok"
     assert r["validation"]["status"] == "ok" and r["corrections"][0]["to"] == "75", r["corrections"]
 
     # A scan with a typed footer has a few typed words, but its table must still be read from the picture.
@@ -157,6 +159,9 @@ def main() -> None:
     finally:
         api.ask.answer = real
 
+    x = code(c.get(f"/documents/{doc['id']}/excel"), 200)
+    assert x.content[:2] == b"PK" and x.headers["content-disposition"] == "attachment; filename*=UTF-8''bal%C3%A9%20%3Cb%3E.xlsx", x.headers
+    code(c.get("/documents/missing/excel"), 404)
     o = code(c.get(f"/documents/{pdf['id']}/overview"), 200).json()
     assert o["figures"][0]["change"]["value"] == "+13.8%" and o["comparison"] is None, o["figures"][:1]
     assert code(c.get(f"/documents/{pdf['id']}/overview?compare_with={doc['id']}"), 200).json()["comparison"] is not None

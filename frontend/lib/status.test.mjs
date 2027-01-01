@@ -1,7 +1,7 @@
 // Run from frontend/ (Node 22.18+ reads the TypeScript directly):  node --test lib/status.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cellLabel, changeText, coverageText, findings, isShaded, pageMarks, signOffText, tableState } from "./status.ts";
+import { cellLabel, changeText, coverageText, findings, isShaded, nameState, pageMarks, signOffText, tableState } from "./status.ts";
 
 const item = (table, validation, extra = {}) => ({
   id: "t", version: 1, page: 1, table, reviewed: false, reviewed_at: null, corrections: [],
@@ -141,7 +141,7 @@ test("words: never 'verified', and sign-off never hides failures", () => {
   assert.deepEqual(findings(none), [{ tone: "plain", text: "No problems detected" }]);
   assert.deepEqual(findings({ ...none, checks_run: false }).map((f) => f.text), ["No checks could be run"]);
   assert.deepEqual(findings({ failed: 1, low_confidence: 2, unusual: 1, corrections: 1, checks_run: true }).map((f) => f.text),
-    ["1 check fails", "2 numbers hard to read", "1 unusual value", "1 number corrected"]);
+    ["1 check fails", "2 numbers hard to read", "1 unusual value", "1 correction"]);
   assert.equal(signOffText({ reviewed: false, failed: 2 }), "Not signed off");
   assert.equal(signOffText({ reviewed: true, failed: 0 }), "Signed off");
   assert.equal(signOffText({ reviewed: true, failed: 2 }), "Signed off with 2 failed checks");
@@ -194,4 +194,15 @@ test("the page outlines what fails, what to compare, and the selection with the 
   assert.deepEqual(marks(null), { "1:1": "fix", "3:1": "fail" });
   assert.deepEqual(marks("3:2"), { "1:1": "fix", "3:1": "fail", "3:2": "null*", "1:2": "used" });
   assert.equal(marks("3:1")["3:1"], "fail*");
+});
+
+test("a row's name can be opened and corrected, but is never counted as a number", () => {
+  const t = generic({ checks: [pass(1)] }, { corrections: [{ key: "1:0", where: "Name of row 2", from: "Cush", to: "Cash" }] });
+  assert.deepEqual([nameState(t, "1:0").value, nameState(t, "1:0").original], ["Cash", "Cush"]);
+  assert.equal(nameState(t, "1:1"), undefined);
+  assert.equal(nameState(t, "9:0"), undefined);
+  assert.ok(!tableState(t).cells.has("1:0"));
+  const bill = item({ line_items: [{ description: "Desk", qty: 1, unit_price: 1, line_total: 1 }], extras: [{ label: "Discount", amount: 1 }] }, {});
+  assert.deepEqual(["line:0:description", "extra:0:label"].map((k) => nameState(bill, k).value), ["Desk", "Discount"]);
+  assert.equal(nameState(bill, "line:0:qty"), undefined);
 });

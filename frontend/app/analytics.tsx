@@ -4,7 +4,7 @@
 // facts worked out from its tables, with another document beside it if one is chosen.
 
 import { useEffect, useState } from "react";
-import { getOverview } from "@/lib/api";
+import { excelUrl, getOverview } from "@/lib/api";
 import type { DocSummary, Figure, FigurePoint, Overview } from "@/lib/types";
 import { Icon, Skeleton } from "./components";
 
@@ -67,7 +67,10 @@ function Compared({ data, names }: { data: Overview; names: [string, string] }) 
   return (
     <section className="block" aria-labelledby="compare-h">
       <h2 id="compare-h">Side by side</h2>
-      {rows.length === 0 ? <p className="quiet">These two documents have no key figure in common.</p> : (
+      {rows.length === 0 ? (
+        <div className="nothing"><strong>Nothing to compare</strong>
+          <p>These two documents don’t share a key figure, such as revenue, net profit or total assets. Choose another document to compare with.</p></div>
+      ) : (
         <>
           <div className="scroll">
             <table className="grid plain">
@@ -91,6 +94,31 @@ function Compared({ data, names }: { data: Overview; names: [string, string] }) 
       )}
     </section>
   );
+}
+
+const money = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** What an invoice is made of, largest line first. */
+function Invoices({ list, documentId }: { list: Overview["invoices"]; documentId: string }) {
+  return list.map((v) => (
+    <section key={v.table_index} className="block" aria-labelledby={`invoice-${v.table_index}`}>
+      <h2 id={`invoice-${v.table_index}`}>{list.length > 1 ? `Invoice on page ${v.page}` : "What the invoice is for"}</h2>
+      <div className="scroll">
+        <table className="grid plain">
+          <thead><tr><th scope="col" className="l">Line, largest first</th><th scope="col" className="n">Amount</th><th scope="col" className="n">Share of all lines</th></tr></thead>
+          <tbody>
+            {v.lines.map((x, i) => (
+              <tr key={i}><th scope="row" className="l">{x.name || "No description"}</th><td className="n">{money(x.amount)}</td>
+                <td className="n">{x.share === null ? "–" : <span className="share"><i className="meter" aria-hidden="true"><i style={{ width: `${x.share * 100}%` }} /></i>{(x.share * 100).toFixed(1)}%</span>}</td></tr>
+            ))}
+            {v.grand_total !== null && <tr className="total"><th scope="row" className="l">Grand total</th><td className="n">{money(v.grand_total)}</td><td /></tr>}
+          </tbody>
+        </table>
+      </div>
+      <p className="quiet">{v.provisional && "Not confirmed yet: this invoice still needs review. "}
+        <a href={linkTo({ document_id: documentId, table_index: v.table_index })}>Open the invoice</a></p>
+    </section>
+  ));
 }
 
 export function AnalyticsPage({ docs, documentId, otherId }: { docs: DocSummary[]; documentId: string; otherId: string }) {
@@ -118,7 +146,7 @@ export function AnalyticsPage({ docs, documentId, otherId }: { docs: DocSummary[
   const open = data ? data.conflicts.length + data.warnings.length : 0;
   return (
     <div className="analytics">
-      <div className="title"><h1>Analytics</h1></div>
+      <div className="title row"><h1>Analytics</h1><a className="btn quiet" href={excelUrl(doc.id)}>Download Excel</a></div>
       <div className="choose">
         <label><span>Document</span><select value={doc.id} onChange={(e) => go(e.target.value, e.target.value === otherKey ? "" : otherKey ?? "")}>{docs.map(option)}</select></label>
         {docs.length > 1 && (
@@ -147,10 +175,12 @@ export function AnalyticsPage({ docs, documentId, otherId }: { docs: DocSummary[
             </section>
           )}
           <Compared data={data} names={[doc.name, other?.name ?? ""]} />
-          <section className="block" aria-labelledby="figures-h">
+          <Invoices list={data.invoices} documentId={doc.id} />
+          {data.comparison?.length !== 0 && (data.figures.length > 0 || data.invoices.length === 0) && <section className="block" aria-labelledby="figures-h">
             <h2 id="figures-h">Key figures</h2>
             {data.figures.length === 0 ? (
-              <p className="quiet">None found. Key figures are lines such as revenue, net profit and total assets, in a table with a column for each year.</p>
+              <div className="nothing"><strong>No key figures found</strong>
+                <p>Key figures are lines such as revenue, net profit and total assets, in a table with a column for each year.</p></div>
             ) : (
               <>
                 <ul className="figures">{data.figures.map((f) => <FigureChart key={f.id} f={f} />)}</ul>
@@ -158,7 +188,7 @@ export function AnalyticsPage({ docs, documentId, otherId }: { docs: DocSummary[
                 <FigureTable figures={data.figures} />
               </>
             )}
-          </section>
+          </section>}
           {data.insights.length > 0 && (
             <section className="block" aria-labelledby="facts-h">
               <h2 id="facts-h">Worked out from the tables <span>{data.insights.length}</span></h2>

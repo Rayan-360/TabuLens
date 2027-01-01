@@ -147,6 +147,7 @@ backend/app/core/store.py            saved documents (SQLite)
 backend/app/core/search.py           finds rows for a question, with a trust label per number
 backend/app/core/suggest.py          likely misreadings that explain a failed check
 backend/app/core/overview.py         one view of a whole document, and comparing two
+backend/app/core/excel.py            a document as an Excel file
 backend/app/core/ask.py              answers a question; a local AI model may choose the row
 backend/app/core/plan.py, calc.py    growth, shares and averages: spot the question, do the sum
 backend/app/core/brief.py            broad questions ("give me a summary")

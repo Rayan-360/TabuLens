@@ -102,6 +102,24 @@ def _warnings(tables: list[dict]) -> list[dict]:
     return sorted(out, key=lambda w: w["kind"] != "check")
 
 
+def _invoices(tables: list[dict]) -> list[dict]:
+    """Each invoice's lines, largest first, with each one's share of all the lines."""
+    out = []
+    for t in tables:
+        table = t["item"]["table"]
+        if table.get("kind") == "generic":
+            continue
+        lines = [(x["description"], x["line_total"]) for x in table["line_items"] if x["line_total"] is not None]
+        total = sum(v for _, v in lines)
+        # A credit has no sensible share, and a line that was not read makes every share wrong.
+        share = total > 0 and len(lines) == len(table["line_items"]) and all(v >= 0 for _, v in lines)
+        out.append({"table_index": t["index"], "page": t["item"]["page"], "grand_total": table.get("grand_total"),
+                    "provisional": t["item"]["review"]["state"] != "verified" and not t["item"]["reviewed"],
+                    "lines": [{"name": n, "amount": v, "share": v / total if share else None}
+                              for n, v in sorted(lines, key=lambda x: -x[1])]})
+    return out
+
+
 def _compare(a: list[dict], b: list[dict]) -> list[dict]:
     """Figures both documents have, each at its latest year, from the earlier to the later."""
     theirs = {f["id"]: f for f in b}
@@ -122,6 +140,7 @@ def build(tables: list[dict], other: list[dict] | None = None) -> dict:
     """tables: one document's, from store.all_tables(); other: a second document's, to compare with."""
     figures, conflicts = _figures(search.rows_of(tables))
     return {"figures": figures, "conflicts": conflicts, "insights": _insights(tables), "warnings": _warnings(tables),
+            "invoices": _invoices(tables),
             "comparison": None if other is None else _compare(figures, _figures(search.rows_of(other))[0])}
 
 
@@ -177,6 +196,12 @@ def _self_check() -> None:
                "subtotal": 5.0, "tax": None, "grand_total": 5.0}
     o = build([_table("i.png", invoice)])
     assert o["figures"] == [] and o["conflicts"] == []
+    invoice["line_items"].append({"description": "Lamp", "qty": 1, "unit_price": 15.0, "line_total": 15.0})
+    got = build([_table("i.png", invoice), *tables])["invoices"]
+    assert len(got) == 1 and [(x["name"], x["share"]) for x in got[0]["lines"]] == [("Lamp", 0.75), ("Desk", 0.25)] and got[0]["provisional"], got
+    for amount in (-5.0, None):
+        invoice["line_items"][0]["line_total"] = amount
+        assert {x["share"] for x in build([_table("i.png", invoice)])["invoices"][0]["lines"]} == {None}
     print("overview self-check passed")
 
 

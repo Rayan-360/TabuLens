@@ -1,6 +1,7 @@
 """Apply one reviewer correction to a table. Pure: returns a new table.
 
 Cell keys:  "r:c" (generic)   "line:<i>:<field>" or "total:<field>" or "extra:<i>:amount" (invoice)
+Row names:  "r:c" in the name column   "line:<i>:description" or "extra:<i>:label"
 Run standalone to self-check:  python -m app.core.corrections
 """
 
@@ -26,6 +27,13 @@ def _amount(text: str) -> float:
     return value
 
 
+def _name(text: str) -> str:
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+    if not any(ch.isalnum() for ch in text):
+        raise ValueError("A name needs at least one letter or number.")
+    return text
+
+
 def _text(value) -> str:
     if value is None:
         return ""
@@ -49,36 +57,41 @@ def apply(original: dict, current: dict, key: str, value: str) -> tuple[dict, di
         r, c = map(int, parts)
         cells = t["cells"]
         layout = analyse(original["cells"])        # the original decides what is a number column
-        if not (layout.header_rows <= r < len(cells) and c < len(cells[r]) and c in layout.numeric_cols):
+        if not (layout.header_rows <= r < len(cells) and c < len(cells[r]) and c in (*layout.numeric_cols, layout.label_col)):
             raise bad_key
-        if value not in DASHES:
+        if c == layout.label_col:
+            value = _name(value)
+        elif value not in DASHES:
             _amount(value)
         old = cells[r][c]
         cells[r][c] = value
         if t.get("confidence"):
             t["confidence"][r][c] = original["confidence"][r][c] if value == original["cells"][r][c] else 1.0
+        if c == layout.label_col:
+            return t, {"key": key, "where": f"Name of row {r + 1}", "old": old, "new": value}
         label = cells[r][layout.label_col].strip() or f"Row {r + 1}"
         return t, {"key": key, "where": f"{label} · {layout.col_names[c]}", "old": old, "new": value}
 
-    if len(parts) == 3 and parts[0] == "line" and parts[2] in LINE_FIELDS and parts[1].isascii() and parts[1].isdigit():
+    if len(parts) == 3 and parts[0] == "line" and parts[2] in (*LINE_FIELDS, "description") and parts[1].isascii() and parts[1].isdigit():
         i, f = int(parts[1]), parts[2]
         if i >= len(t["line_items"]):
             raise bad_key
         target, before, where = t["line_items"][i], original["line_items"][i], f"Line {i + 1} {f.replace('_', ' ')}"
+        where = f"Name of line {i + 1}" if f == "description" else where
         conf_key = "confidence"
     elif len(parts) == 2 and parts[0] == "total" and parts[1] in TOTAL_FIELDS:
         f = parts[1]
         target, before, where = t, original, f.replace("_", " ").capitalize()
         conf_key = "totals_confidence"
-    elif len(parts) == 3 and parts[0] == "extra" and parts[2] == "amount" and parts[1].isascii() and parts[1].isdigit() \
+    elif len(parts) == 3 and parts[0] == "extra" and parts[2] in ("amount", "label") and parts[1].isascii() and parts[1].isdigit() \
             and int(parts[1]) < len(t.get("extras") or []):
-        i, f, conf_key = int(parts[1]), "amount", "confidence"
+        i, f, conf_key = int(parts[1]), parts[2], "confidence"
         target, before = t["extras"][i], original["extras"][i]
-        where = target["label"]
+        where = target["label"] if f == "amount" else "Name of a charge"
     else:
         raise bad_key
 
-    old, new = target.get(f), _amount(value)
+    old, new = target.get(f), (_name if f in ("description", "label") else _amount)(value)
     target[f] = new
     conf, conf_before = dict(target.get(conf_key) or {}), before.get(conf_key) or {}
     if new == before.get(f):
@@ -109,14 +122,26 @@ def _self_check() -> None:
     assert apply(inv, t, "line:0:unit_price", "95")[0]["line_items"][0]["confidence"]["unit_price"] == 0.5
     assert apply(inv, inv, "total:tax", "12.50")[1]["old"] == ""
 
+    # Row names: any text, and undoing one puts everything back.
+    t, log = apply(gen, gen, "1:0", "  Cash at\n bank ")
+    assert t["cells"][1][0] == "Cash at bank" and log == {"key": "1:0", "where": "Name of row 2", "old": "Cash", "new": "Cash at bank"}, log
+    assert apply(gen, t, "1:0", "Cash")[0] == gen
+    named = {"line_items": [{"description": "CABIES", "qty": 1, "unit_price": 1.0, "line_total": 1.0, "confidence": {"description": 0.7}}],
+             "extras": [{"label": "Discont", "amount": 1.0, "confidence": {"amount": 1.0}}]}
+    t, log = apply(named, named, "line:0:description", "CABLES")
+    assert t["line_items"][0]["description"] == "CABLES" and log["where"] == "Name of line 1" and log["old"] == "CABIES", log
+    assert apply(named, t, "line:0:description", "CABIES")[0]["line_items"] == named["line_items"]
+    assert apply(named, named, "extra:0:label", "Discount")[0]["extras"][0]["label"] == "Discount"
+
     for v in ("(1,250)", "$ 1,250.50", "$(5)", "-3", ".5", "12.5%", "(3.2)%", "—"):
         apply(gen, gen, "1:1", v)
-    bad = [(gen, k, "5") for k in ("0:1", "1:0", "9:1", "1:9", "-1:1", "1", "a:b", "line:0:qty", "")]
+    bad = [(gen, k, "5") for k in ("0:1", "0:0", "9:1", "1:9", "-1:1", "1", "a:b", "line:0:qty", "")]
     bad += [(gen, "1:1", v) for v in ("", "abc", "12abc", "1 2 3", "1e999", "nan", "9" * 50)]
     charged = {**inv, "extras": [{"label": "Discount", "amount": 10.0, "confidence": {"amount": 0.4}}]}
     t, log = apply(charged, charged, "extra:0:amount", "12")
     assert t["extras"][0] == {"label": "Discount", "amount": 12, "confidence": {"amount": 1.0}} and log["where"] == "Discount"
-    bad += [(inv, k, "5") for k in ("extra:0:amount", "line:5:qty", "line:0:description", "total:kind", "line:-1:qty", "1:1")]
+    bad += [(inv, k, "5") for k in ("extra:0:amount", "line:5:qty", "line:5:description", "total:kind", "line:-1:qty", "1:1")]
+    bad += [(gen, "1:0", v) for v in ("", " ", "—")]
     for table, k, v in bad:
         try:
             apply(table, table, k, v)

@@ -4,9 +4,9 @@
 // list of problems and one place that explains, and corrects, the selected number.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fileUrl } from "@/lib/api";
+import { excelUrl, fileUrl } from "@/lib/api";
 import {
-  LINE_FIELDS, TOTAL_FIELDS, cellLabel, coverageText, factsOf, findings, isShaded, pageMarks, signOffText, tableState,
+  LINE_FIELDS, TOTAL_FIELDS, cellLabel, coverageText, factsOf, findings, isShaded, nameState, pageMarks, signOffText, tableState,
   type CellState, type Mark, type Problem, type TableState, rowLabel } from "@/lib/status";
 import type { Doc, Item } from "@/lib/types";
 import { ConfirmDialog, Icon, type IconName } from "./components";
@@ -27,7 +27,7 @@ export function tableName(it: Item, i: number): string {
 
 /* ---------- one grid for every kind of table ---------- */
 
-interface GridRow { id: string; kind: "section" | "detail" | "total"; label: string; keys: (string | null)[] }
+interface GridRow { id: string; kind: "section" | "detail" | "total"; label: string; nameKey?: string; keys: (string | null)[] }
 interface Grid { head: string[][]; rows: GridRow[]; columns: number }
 
 const UNIT_OR_DATE = /year|ended|months|quarter|thousands|millions|billions|except|fiscal|as (of|at)|period/i;
@@ -36,12 +36,12 @@ export function gridOf(item: Item, s: TableState): Grid {
   const t = item.table;
   if (t.kind !== "generic") {
     const rows: GridRow[] = (t.line_items || []).map((l, i) => ({
-      id: `line:${i}`, kind: "detail", label: l.description || `Line ${i + 1}`, keys: LINE_FIELDS.map((f) => `line:${i}:${f}`),
+      id: `line:${i}`, kind: "detail", label: l.description || `Line ${i + 1}`, nameKey: `line:${i}:description`, keys: LINE_FIELDS.map((f) => `line:${i}:${f}`),
     }));
     const names = { subtotal: "Subtotal", tax: "Tax", grand_total: "Grand total" };
     for (const f of TOTAL_FIELDS) {
       if (f === "grand_total") (t.extras || []).forEach((x, i) =>
-        rows.push({ id: `extra:${i}`, kind: "total", label: x.label, keys: [null, null, `extra:${i}:amount`] }));
+        rows.push({ id: `extra:${i}`, kind: "total", label: x.label, nameKey: `extra:${i}:label`, keys: [null, null, `extra:${i}:amount`] }));
       rows.push({ id: f, kind: "total", label: names[f], keys: [null, null, `total:${f}`] });
     }
     return { head: [["Description", "Quantity", "Unit price", "Line total"]], rows, columns: 3 };
@@ -65,7 +65,7 @@ export function gridOf(item: Item, s: TableState): Grid {
     if (!kind && row.every((x) => !x.trim())) return;
     rows.push({
       id: String(r), kind: kind === "total" ? "total" : kind === "section" ? "section" : "detail",
-      label: rowLabel(row, layout), keys: numeric_cols.map((c) => (s.cells.has(`${r}:${c}`) ? `${r}:${c}` : null)),
+      label: rowLabel(row, layout), nameKey: `${r}:${label_col}`, keys: numeric_cols.map((c) => (s.cells.has(`${r}:${c}`) ? `${r}:${c}` : null)),
     });
   });
   return { head, rows, columns: numeric_cols.length };
@@ -73,7 +73,7 @@ export function gridOf(item: Item, s: TableState): Grid {
 
 /** Invoice values are stored as plain numbers; printed values are shown exactly as printed. */
 export function shown(item: Item, key: string, value: string): string {
-  if (item.table.kind === "generic" || !value || Number.isNaN(Number(value))) return value;
+  if (item.table.kind === "generic" || /:(description|label)$/.test(key) || !value || Number.isNaN(Number(value))) return value;
   return Number(value).toLocaleString("en-US", { minimumFractionDigits: key.endsWith(":qty") ? 0 : 2, maximumFractionDigits: 6 });
 }
 
@@ -86,7 +86,7 @@ function DataTable({ item, s, selected, onSelect, tableRef }: {
   const uses = new Set(cell?.proofs.flatMap((p) => p.uses || []));
   const totals = new Set(cell?.usedBy.map((u) => u.key).filter((k) => k !== selected));
   const first = grid.rows.flatMap((r) => r.keys).find(Boolean);
-  const tabStop = cell ? selected : first;
+  const tabStop = selected ?? first;
   const shadedAt = (i: number, j: number) => isShaded(s, grid.rows[i]?.keys[j] ?? null);
 
   if (!grid.rows.length) return <p className="empty">This table’s layout couldn’t be worked out. Compare it with the source.</p>;
@@ -99,7 +99,7 @@ function DataTable({ item, s, selected, onSelect, tableRef }: {
     let i = Number(from.dataset.i), j = Number(from.dataset.j);
     for (;;) {
       i += step[0]; j += step[1];
-      if (i < 0 || j < 0 || i >= grid.rows.length || j >= grid.columns) return;
+      if (i < 0 || j < -1 || i >= grid.rows.length || j >= grid.columns) return;
       const to = tableRef.current?.querySelector<HTMLElement>(`[data-i="${i}"][data-j="${j}"]`);
       if (to) { to.focus(); return; }
     }
@@ -120,7 +120,15 @@ function DataTable({ item, s, selected, onSelect, tableRef }: {
         <tbody>
           {grid.rows.map((row, i) => (
             <tr key={row.id} className={row.kind}>
-              <th scope="row" className="l">{row.label || <span className="sr">Unlabelled row</span>}</th>
+              <th scope="row" className={`l${row.nameKey && row.nameKey === selected ? " sel" : ""}`}>
+                {row.nameKey ? (
+                  <button type="button" data-i={i} data-j={-1} data-key={row.nameKey} tabIndex={row.nameKey === selected ? 0 : -1}
+                    aria-pressed={row.nameKey === selected} onClick={() => onSelect(row.nameKey!, row.nameKey === selected)}>
+                    {nameState(item, row.nameKey)?.original != null && <Icon name="pencil" label="Corrected" />}
+                    {row.label || <span className="sr">Unnamed row</span>}
+                  </button>
+                ) : row.label || <span className="sr">Unnamed row</span>}
+              </th>
               {row.keys.map((key, j) => {
                 const c = key ? s.cells.get(key) : undefined;
                 if (!c) return <td key={j} />;
@@ -155,21 +163,21 @@ function DataTable({ item, s, selected, onSelect, tableRef }: {
 
 /* ---------- the selected number ---------- */
 
-function Editor({ cell, saving, onSave, inputRef }: {
-  cell: CellState; saving: boolean; onSave: (value: string) => void; inputRef: React.RefObject<HTMLInputElement>;
+function Editor({ cell, isName, saving, onSave, inputRef }: {
+  cell: CellState; isName: boolean; saving: boolean; onSave: (value: string) => void; inputRef: React.RefObject<HTMLInputElement>;
 }) {
   const [draft, setDraft] = useState(cell.value);
   const value = draft.trim();
   const changed = value !== "" && value !== cell.value;
   return (
-    <form className="editor" onSubmit={(e) => { e.preventDefault(); if (changed && !saving) onSave(value); }}>
+    <form className={isName ? "editor name" : "editor"} onSubmit={(e) => { e.preventDefault(); if (changed && !saving) onSave(value); }}>
       <label>
-        <span>Value in the source</span>
-        <input ref={inputRef} value={draft} maxLength={40} readOnly={saving} autoComplete="off" spellCheck={false}
+        <span>{isName ? "Name in the source" : "Value in the source"}</span>
+        <input ref={inputRef} value={draft} maxLength={isName ? 300 : 40} readOnly={saving} autoComplete="off" spellCheck={false}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setDraft(cell.value); } }} />
       </label>
-      <button className="btn" disabled={!changed || saving}>{saving ? "Saving…" : "Save value"}</button>
+      <button className="btn" disabled={!changed || saving}>{saving ? "Saving…" : isName ? "Save name" : "Save value"}</button>
       {cell.original !== null && cell.original !== "" && (
         <button type="button" className="text-btn" disabled={saving} onClick={() => onSave(cell.original!)}>
           Put back {cell.original}
@@ -194,11 +202,12 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
     return (
       <div className="evidence idle">
         {messages}
-        <p>Select a number to see how it was checked{item.reviewed ? "." : " or to correct it."}</p>
+        <p>Select a number to see how it was checked{item.reviewed ? "." : ", or to correct it. Select a row’s name to correct that."}</p>
       </div>
     );
   }
   const g = item.table.kind === "generic" ? item.table.confidence?.[Number(cell.key.split(":")[0])]?.[Number(cell.key.split(":")[1])] : undefined;
+  const isName = !s.cells.has(cell.key);
   const causes = cell.fix ? [] : cell.causes;
   const link = (key: string) => {
     const c = s.cells.get(key);
@@ -208,7 +217,7 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
     );
   };
   return (
-    <section className="evidence" aria-label="Selected number">
+    <section className="evidence" aria-label={isName ? "Selected name" : "Selected number"}>
       <header>
         <h2>{cell.where}</h2>
         <strong className="num">{shown(item, cell.key, cell.value) || "Not read"}</strong>
@@ -252,8 +261,8 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
           <p className="quiet">Reading confidence: {Math.round(g * 100)}%</p>}
       </div>
       {item.reviewed
-        ? <p className="quiet"><Icon name="lock" /> Locked. Undo the sign-off to change this number.</p>
-        : <Editor key={cell.key + cell.value} cell={cell} saving={saving} onSave={onSave} inputRef={inputRef} />}
+        ? <p className="quiet"><Icon name="lock" /> Locked. Undo the sign-off to change this {isName ? "name" : "number"}.</p>
+        : <Editor key={cell.key + cell.value} cell={cell} isName={isName} saving={saving} onSave={onSave} inputRef={inputRef} />}
       {messages}
     </section>
   );
@@ -398,8 +407,8 @@ function Insights({ item, s }: { item: Item; s: TableState }) {
   );
 }
 
-export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onReviewed, onDownload, onRetry }: {
-  doc: Doc; index: number; saving: boolean; stale: boolean; notice: string | null; error: string | null;
+export function Bench({ doc, index, next, saving, stale, notice, error, onCorrect, onReviewed, onDownload, onRetry }: {
+  doc: Doc; index: number; next: string | null; saving: boolean; stale: boolean; notice: string | null; error: string | null;
   onCorrect: (item: Item, key: string, value: string) => Promise<boolean>;
   onReviewed: (item: Item, reviewed: boolean) => void;
   onDownload: (index: number, format: "json" | "csv") => void; onRetry: () => void;
@@ -413,7 +422,7 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
   const inputRef = useRef<HTMLInputElement>(null);
 
   // `key` on Bench resets all of this when another table is opened.
-  const cell = selected ? s.cells.get(selected) : undefined;
+  const cell = selected ? s.cells.get(selected) ?? nameState(item, selected) : undefined;
   const marks = useMemo(() => pageMarks(item, s, selected), [item, s, selected]);
   const focusCell = (key: string) =>
     requestAnimationFrame(() => {
@@ -459,7 +468,8 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
         <div className="actions">
           <a className="btn quiet" href={`#/ask/${doc.id}`}>Ask a question</a>
           {item.reviewed
-            ? <button className="btn quiet" disabled={saving || stale} onClick={() => onReviewed(item, false)}>Undo sign-off</button>
+            ? <><button className="btn quiet" disabled={saving || stale} onClick={() => onReviewed(item, false)}>Undo sign-off</button>
+              {next && <a className="btn" href={next}>Next table to review</a>}</>
             : <button className="btn" disabled={saving || stale} onClick={() => setConfirming(true)}>Sign off</button>}
         </div>
       </header>
@@ -544,6 +554,8 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
         <details className="more">
           <summary>Downloads</summary>
           <ul className="files">
+            <li><a className="text-btn" href={excelUrl(doc.id)}>Excel file</a>
+              Every table in this document, with problems and corrections in colour.</li>
             <li><button type="button" className="text-btn" onClick={() => onDownload(index, "json")}>Full record (JSON)</button>
               Includes the checks, corrections and sign-off.</li>
             <li><button type="button" className="text-btn" onClick={() => onDownload(index, "csv")}>Table only (CSV)</button>
@@ -562,7 +574,7 @@ export function Bench({ doc, index, saving, stale, notice, error, onCorrect, onR
             <li>{coverageText(s)}</li>
             {s.failed > 0 && <li className="fail">{s.failed === 1 ? "1 check fails." : `${s.failed} checks fail.`}</li>}
             {facts.low_confidence > 0 && <li>{facts.low_confidence === 1 ? "1 number was" : `${facts.low_confidence} numbers were`} hard to read.</li>}
-            {facts.corrections > 0 && <li>{facts.corrections === 1 ? "1 number was" : `${facts.corrections} numbers were`} corrected.</li>}
+            {facts.corrections > 0 && <li>{facts.corrections === 1 ? "1 correction was" : `${facts.corrections} corrections were`} made.</li>}
           </ul>
           <p>Compare every value with the source{shaded ? ", including the shaded ones" : ""}. Check that no rows are missing and that the headings and units match too.</p>
           <p>Signing off locks the table until you undo it.</p>
