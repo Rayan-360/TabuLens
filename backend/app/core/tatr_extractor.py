@@ -48,6 +48,7 @@ READER = Path(__file__).resolve().parents[2] / "models" / "reader"
 
 DETECT_THRESHOLD = 0.7   # min score for a detected table
 STRUCT_THRESHOLD = 0.5   # min score for a row / column
+WEAK_ROW = 0.2           # min score for a row where no surer row is: text in no row would be lost
 TABLE_PAD = 40           # px added around a detected table before structure recognition
 OCR_BATCH = 64           # max cell crops per TrOCR call
 # How a line of text is prepared for reading. All sizes are fractions of the text height.
@@ -353,6 +354,29 @@ def _spread(image: Image.Image, kind, steps: int) -> Image.Image:
     return image
 
 
+def _white_paper(image: Image.Image) -> Image.Image:
+    """A grainy scan with its paper made plain white; any other picture is returned as it is.
+
+    The row and column model learned on clean pages and loses rows in the grain. Grain is measured
+    in the quietest small squares, which hold bare paper: clean tables stay under 0.7, grainy ones are over 2.
+    shortcut: one paper shade for the whole picture, so a shadow in a photo stays; do it per area if photos matter.
+    """
+    import numpy as np
+
+    grey, n = np.asarray(image.convert("L"), dtype=float), 6
+    h, w = (size // n for size in grey.shape)
+    if not h or not w:
+        return image
+    squares = grey[:h * n, :w * n].reshape(h, n, w, n)
+    spread = squares.std(axis=(1, 3))
+    grain = np.percentile(spread, 10)
+    white = np.median(squares.mean(axis=(1, 3))[spread <= grain]) - 6 * grain
+    black = np.percentile(grey, 0.1)
+    if grain < 1 or white - black < 30:
+        return image
+    return Image.fromarray(((grey - black) / (white - black) * 255).clip(0, 255).astype(np.uint8)).convert("RGB")
+
+
 def _ink(crop: Image.Image, row_height: float):
     """Boolean ink mask: pixels clearly darker than the background around them.
 
@@ -485,16 +509,17 @@ def _voted_rows(profile, rows: list[Box], votes: Votes) -> list[tuple[float, flo
     return list(zip(edges, edges[1:]))
 
 
-_ONE_NUMBER_RE = re.compile(r"[\s$\u20ac\u00a3(+-]*\d[\d,.]*\s*[)%]*\s*")
+_NUMBER = r"[\s$\u20ac\u00a3(+-]*\d[\d,.]*\s*[)%]*\s*"
+_ONE_VALUE_RE = re.compile(rf"{_NUMBER}(?:[-\u2013/]{_NUMBER})?")      # also a range "3-10" or a pair "$29/$(29)"
 _NO_VALUE_RE = re.compile(r"[\s$.:]*[-\u2013\u2014]+[\s%]*")          # a dash stands for "nothing"
 _DIGIT_RE = re.compile(r"\d")
-_YEAR_RE = re.compile(r"(?:19|20)\d\d")
+_YEAR_RE = re.compile(r"(?:19|20)\d\d(?:\s?[-\u2013/]\s?(?:19|20)?\d\d)?")
 
 CellLine = tuple[int, int, str, float]         # (top, bottom, text, confidence)
 
 
 def _split_number_rows(grid: list[list[list[CellLine]]]) -> list[list[list[CellLine]]]:
-    """A cell holds one number, so a row whose cells hold two under each other is really two rows.
+    """A cell holds one value, so a row whose cells hold two under each other is really two rows.
 
     grid[row][column] is the cell's text lines. A row is split when most of its columns with
     numbers or dashes hold the same count of them, and at least one holds real numbers. Years
@@ -504,7 +529,7 @@ def _split_number_rows(grid: list[list[list[CellLine]]]) -> list[list[list[CellL
     for row in grid:
         stacks, real = [], False
         for cell in row[1:]:                             # the first column holds the labels
-            values = [l for l in cell if _ONE_NUMBER_RE.fullmatch(clean_cell(l[2])) or _NO_VALUE_RE.fullmatch(l[2])]
+            values = [l for l in cell if _ONE_VALUE_RE.fullmatch(clean_cell(l[2])) or _NO_VALUE_RE.fullmatch(l[2])]
             if values and not all(_YEAR_RE.fullmatch(l[2].strip()) for l in values):
                 stacks.append(values)
                 real |= len(values) > 1 and all(_DIGIT_RE.search(l[2]) for l in values)
@@ -563,9 +588,10 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
                 "source": "ocr" if text_fn is None else "pdf-text"}
 
     _, struct, _, _ = _models()
-    parts = _run_detr(struct, crop, _STRUCT_TF, STRUCT_THRESHOLD)
+    parts = _run_detr(struct, crop, _STRUCT_TF, WEAK_ROW)
     rows = _dedupe([p for p in parts if p.label == "table row"], "y")
-    cols = _dedupe([p for p in parts if p.label == "table column"], "x")
+    parts = [p for p in parts if p.score >= STRUCT_THRESHOLD or p in rows]
+    cols = _dedupe([p for p in parts if p.label == "table column" and p.score >= STRUCT_THRESHOLD], "x")
 
     if not rows or not cols:
         return result(*([[blank for _ in cols] for _ in rows] for blank in ("", 1.0, None)))
@@ -629,7 +655,7 @@ def read_table(image: Image.Image) -> dict:
 
     Returns {"cells", "confidence", "boxes", "small_text"}, the same as one entry of extract_tables().
     """
-    crop = ImageOps.expand(image.convert("RGB"), border=TABLE_PAD, fill="white")
+    crop = ImageOps.expand(_white_paper(image.convert("RGB")), border=TABLE_PAD, fill="white")
     return _read_crop(crop, offset=(-TABLE_PAD, -TABLE_PAD))
 
 
@@ -648,7 +674,7 @@ def extract_tables(image: Image.Image, text_fn: TextFn | None = None) -> list[di
       "source": "pdf-text" | "ocr",
     }
     """
-    image = image.convert("RGB")
+    image = _white_paper(image.convert("RGB"))
     det, struct, _, _ = _models()
 
     tables = [b for b in _run_detr(det, image, _DETECT_TF, DETECT_THRESHOLD) if b.label == "table"]
@@ -694,7 +720,7 @@ def extract_lines_below(image: Image.Image, table_bbox: list[int],
     """
     import numpy as np
 
-    image = image.convert("RGB")
+    image = _white_paper(image.convert("RGB"))
     x0 = max(0, table_bbox[0] - TABLE_PAD)
     y0 = min(image.height, table_bbox[3] + 4)
     x1 = image.width

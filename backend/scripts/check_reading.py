@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from app.core.tatr_extractor import clean_cell, _tight, Box, _column_lines, _split_number_rows, _table_ink, _voted_rows, _without_specks
+from app.core.tatr_extractor import clean_cell, _dedupe, _tight, Box, _column_lines, _split_number_rows, _table_ink, _voted_rows, _white_paper, _without_specks
 from app.core.tatr_extractor import _line_pictures as line_pictures  # noqa: E402
 
 
@@ -154,6 +154,19 @@ assert _voted_rows(profile, wrong, votes) == [(5, 25), (25, 45), (45, 65), (65, 
 assert len(_voted_rows(profile, wrong, votes[:3])) == 3, "nobody disagrees: the two lines stay one row"
 
 
+# A grainy scan gets plain white paper and keeps its text; a clean picture is not touched.
+im, d = page(200, 60)
+block(d, 50)
+assert _white_paper(im) is im
+grainy = Image.fromarray((np.asarray(im) * 0.85 + 25 + np.random.default_rng(0).normal(0, 9, (60, 200, 1))).clip(0, 255).astype(np.uint8))
+out = np.asarray(_white_paper(grainy).convert("L"))
+assert (out[:, 80:] == 255).mean() > 0.97 and out[8:16, 51:55].max() < 60
+
+# An unsure row counts only where no surer row is.
+sure, unsure, double = (Box("table row", p, 0, a, 80, b) for p, a, b in ((0.9, 5, 25), (0.2, 26, 45), (0.3, 8, 27)))
+assert _dedupe([unsure, double, sure], "y") == [sure, unsure]
+
+
 def split(*row):
     """Each cell is a list of texts, one per line, 20 pixels apart."""
     grid = [[[(20 * i, 20 * i + 10, t, 1.0) for i, t in enumerate(cell)] for cell in row]]
@@ -166,9 +179,12 @@ assert split(["Rent", "Tax"], ["1,200", "(35)"], ["$ 900", "4.5%"]) == [
 # Dashes count as values, and one misread column does not stop the rest.
 assert len(split(["Interest", "Refinancing"], ["678,155", "6,300"], ["-", "-"], ["6,943", "g6 x"])) == 2
 assert len(split(["Interest", "Refinancing"], ["-", "-"], ["-", "-"])) == 1, "dashes alone prove nothing"
+# A range or a pair of numbers is one value.
+assert len(split(["Machinery", "Furniture"], ["3\u201310", "5-10"])) == 2
+assert len(split(["Cost", "Rate"], ["10%/(10)%", "0.25%/(0.25)%"], ["$29/$(29)", "$(29)/$32"])) == 2
 # One number beside a wrapped label is one row. So are stacked headings and years.
 for same in ((["Net cash from", "operations"], ["1,200"]), (["Year ended", "December 31,"], ["2012", "2011"]),
-             (["A", "B"], ["1", "2"], ["7"]), (["1", "2"], ["Rent"])):
+             (["Season", "ended"], ["2011-12", "2010-2011"]), (["A", "B"], ["1", "2"], ["7"]), (["1", "2"], ["Rent"])):
     assert split(*same) == [[list(c) for c in same]]
 
 
