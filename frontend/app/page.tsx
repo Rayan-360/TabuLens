@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ApiError, correctCell, deleteDocument, getDocument, listDocuments, setReviewed, submitDocument,
+  ApiError, correctCell, deleteDocument, download, downloadDocument, getDocument, listDocuments, setReviewed, submitDocument,
 } from "@/lib/api";
+import { auth } from "@/lib/auth";
 import { changeText, coverageText, nameState, signOffText, tableState } from "@/lib/status";
 import type { Doc, DocSummary, Item, Table } from "@/lib/types";
 import { AnalyticsPage } from "./analytics";
@@ -11,8 +12,9 @@ import { AskPage } from "./ask";
 import { Bench } from "./bench";
 import {
   Documents, FILTERS, Icon, Mark, ProofDemo, Samples, Skeleton, TableLink, ThemeSwitch, Upload, transition,
-  type FilterId, type IconName,
+  type DownloadFormat, type FilterId, type IconName,
 } from "./components";
+import { AccountMenu, NewPassword, SignIn, type Account } from "./sign-in";
 
 /* The address decides what is shown, so refresh, Back and links all work:
    #/  ·  #/documents/<filter>  ·  #/ask  ·  #/ask/<id>  ·  #/analytics/<id>/<other id>  ·  #/doc/<id>  ·  #/doc/<id>/<table index>
@@ -57,14 +59,25 @@ function csvOf(table: Table): string {
   return rows.map((r) => r.map(esc).join(",")).join("\n");
 }
 
-function download(name: string, text: string, type: string) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: name });
-  a.click();
-  URL.revokeObjectURL(url);
+/** The app, or the sign-in page first when sign-in is on. */
+export default function App() {
+  const [account, setAccount] = useState<Account | null | undefined>(undefined);     // undefined until the browser is asked
+  const [resetting, setResetting] = useState(false);                                 // opened from a reset email
+  useEffect(() => {
+    if (!auth) return;
+    const { data } = auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") setResetting(true);
+      setAccount(session && { id: session.user.id, email: session.user.email || null, name: session.user.user_metadata.full_name || null });
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+  if (!auth) return <Home account={null} />;
+  if (account === undefined) return null;
+  if (account && resetting) return <NewPassword onDone={() => setResetting(false)} />;
+  return account ? <Home key={account.id} account={account} /> : <SignIn />;         // the key: nothing stays from the last person
 }
 
-export default function Home() {
+function Home({ account }: { account: Account | null }) {
   const [route, setRoute] = useState<Route | null>(null);      // null until the address is read
   const [reading, setReading] = useState<string | null>(null); // the name of the file being read
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -190,7 +203,11 @@ export default function Home() {
     }
   }
 
-  function onDownload(d: Doc, index: number, format: "json" | "csv") {
+  async function onDownload(d: Doc, index: number, format: DownloadFormat) {
+    if (format === "file" || format === "excel") {
+      setChangeError(null);
+      return downloadDocument(d, format).catch((e) => setChangeError(message(e)));
+    }
     const it = d.items[index];
     const s = tableState(it);
     const base = `${d.name.replace(/\.[^.]+$/, "")}-page${it.page}-table${index + 1}${it.corrections.length ? "-corrected" : ""}`;
@@ -285,7 +302,7 @@ export default function Home() {
           ))}
         </nav>
         {reading && view !== "home" && <span className="busy" role="status">Reading {reading}…</span>}
-        <ThemeSwitch />
+        {account ? <AccountMenu account={account} /> : <ThemeSwitch />}
       </header>
 
       <main id="main" tabIndex={-1}>

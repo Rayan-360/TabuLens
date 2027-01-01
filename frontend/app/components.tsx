@@ -41,7 +41,7 @@ const PATHS = {
   list: "M2.5 4h11M2.5 8h11M2.5 12h7",
   chart: "M2.5 13.5h11M4.5 13.5V9M8 13.5V3M11.5 13.5V6",
   ask: "M2.2 3h11.6v7.8H7.6l-3.2 2.6v-2.6H2.2z",
-  system: "M2 3h12v7.8H2zM6 13.5h4M8 11v2.4",
+  person: "M8 7.8a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2ZM2.8 13.6a5.2 5.2 0 0 1 10.4 0",
   light: "M8 10.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6ZM8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9",
   replay: "M3 8a5 5 0 1 0 1.6-3.7M3 2.5v3h3",
   mono: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 2v12M8 5h5M8 8h6M8 11h5",
@@ -71,9 +71,11 @@ export function Mark() {
   );
 }
 
+export type DownloadFormat = "json" | "csv" | "excel" | "file";
+
 /* ---------- theme ---------- */
 
-type Theme = "system" | "light" | "dark";
+type Theme = "light" | "dark";
 export const THEME_KEY = "tabulens-theme";
 export const STYLE_KEY = "tabulens-style";
 
@@ -105,15 +107,15 @@ export function ThemeSwitch() {
   const [mono, setMono] = useState(true);
   useEffect(() => {
     const now = document.documentElement.dataset.theme;
-    setTheme(now === "light" || now === "dark" ? now : "system");
+    // Nothing chosen yet: the page follows the computer, so show which one that is.
+    setTheme(now === "light" || now === "dark" ? now : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     setMono(document.documentElement.dataset.style !== "slate");
   }, []);
   function choose(from: HTMLElement, next: Theme) {
-    remember(THEME_KEY, next === "system" ? null : next);
+    remember(THEME_KEY, next);
     reveal(from, () => {
       setTheme(next);
-      if (next === "system") delete document.documentElement.dataset.theme;
-      else document.documentElement.dataset.theme = next;
+      document.documentElement.dataset.theme = next;
     });
   }
   function toggleMono(from: HTMLElement) {
@@ -130,7 +132,7 @@ export function ThemeSwitch() {
       <button type="button" className="mono-btn" aria-pressed={mono} title="Mono: black and white colours"
         onClick={(e) => toggleMono(e.currentTarget)}><Icon name="mono" />Mono</button>
       <div className="themes" role="group" aria-label="Light or dark">
-        {(["system", "light", "dark"] as const).map((t) => (
+        {(["light", "dark"] as const).map((t) => (
           <button key={t} type="button" aria-pressed={theme === t} aria-label={`${t[0].toUpperCase()}${t.slice(1)} theme`}
             title={`${t[0].toUpperCase()}${t.slice(1)} theme`} onClick={(e) => choose(e.currentTarget, t)}>
             <Icon name={t} />

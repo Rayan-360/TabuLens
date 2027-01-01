@@ -168,6 +168,37 @@ def main() -> None:
     code(c.get("/documents/missing/overview"), 404)
     code(c.get(f"/documents/{pdf['id']}/overview?compare_with=missing"), 404)
 
+    # Another person sees none of it, on any address, and cannot change it.
+    assert all(any(d.call is api.current_user for d in r.dependant.dependencies) for r in api.app.routes
+               if getattr(r, "dependant", None) and r.path != "/health"), "an address does not check who is asking"
+    mine = c.get(f"/documents/{pdf['id']}").json()
+    api.app.dependency_overrides[api.current_user] = lambda: "someone else"
+    try:
+        assert c.get("/documents").json() == []
+        for part in ("", "/file", "/excel", "/overview"):
+            code(c.get(f"/documents/{pdf['id']}{part}"), 404)
+        code(c.delete(f"/documents/{pdf['id']}"), 404)
+        code(c.post(f"/tables/{mine['items'][0]['id']}/corrections", json={"version": 1, "key": "1:1", "value": "1"}), 404)
+        code(c.put(f"/tables/{mine['items'][0]['id']}/reviewed", json={"version": 1, "reviewed": True}), 404)
+        code(c.post("/ask", json={"question": "revenue in 2025", "document_id": pdf["id"]}), 404)
+        r = code(c.post("/ask", json={"question": "What was revenue in 2025?"}), 200).json()
+        assert not r.get("answers") and "12,400" not in str(r), r
+        theirs = code(upload(source, "theirs.png", "image/png"), 200).json()
+        assert [d["name"] for d in c.get("/documents").json()] == ["theirs.png"]
+        code(c.get(f"/documents/{theirs['id']}/overview?compare_with={pdf['id']}"), 404)
+    finally:
+        api.app.dependency_overrides.clear()
+    os.environ["SUPABASE_URL"] = "https://example.test"                         # with sign-in on, no token means no entry
+    try:
+        for r in (c.get("/documents"), c.get(f"/documents/{pdf['id']}"), c.post("/ask", json={"question": "revenue"}),
+                  c.get("/documents", headers={"Authorization": "Bearer nonsense"})):
+            code(r, 401)
+        code(c.get("/health"), 200)
+    finally:
+        os.environ["SUPABASE_URL"] = ""
+    assert c.get(f"/documents/{pdf['id']}").json() == mine
+    code(c.get(f"/documents/{theirs['id']}"), 404)
+
     # A file that cannot be read is not saved.
     code(c.post("/extract", files={"file": ("a.txt", b"hello", "text/plain")}), 422)
     assert [d["name"] for d in c.get("/documents").json()] == ["invoice.png", "report.pdf", "bal\u00e9 <b>.png"]
@@ -177,10 +208,11 @@ def main() -> None:
     for r in (c.get(f"/documents/{doc['id']}"), c.get(f"/documents/{doc['id']}/file"),
               c.delete(f"/documents/{doc['id']}"), correct(version=4)):
         code(r, 404)
-    print("API check passed: save, reopen, correct, sign off, conflicts, downloads, other sites refused, questions, overview, delete")
+    print("API check passed: save, reopen, correct, sign off, conflicts, downloads, other sites and other people refused, questions, overview, delete")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["TABULENS_DB"] = str(Path(tmp) / "check.db")
+        os.environ["SUPABASE_URL"] = ""                      # no sign-in, whatever backend/.env says
         main()

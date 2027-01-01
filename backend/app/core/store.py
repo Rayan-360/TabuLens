@@ -4,7 +4,7 @@ The ONLY module that talks to the database, so moving to Postgres later means
 replacing this file. One local file, no server: backend/data/tabulens.db, or
 TABULENS_DB. It is NOT encrypted and is kept out of git.
 
-  documents    the uploaded file, its page previews and details
+  documents    the uploaded file, its page previews, details and its owner
   tables       `original` (as extracted, never changed), `current` (with corrections),
                and the assessment (checks, review status, analytics, suggestions) of `current`
   corrections  append-only log of every edit, including ones later undone
@@ -12,6 +12,9 @@ TABULENS_DB. It is NOT encrypted and is kept out of git.
 `version` goes up on every change. A change made against an older version is refused
 (Conflict), so two open tabs cannot silently overwrite each other, and a sign-off
 always refers to the numbers the reviewer actually saw.
+
+Every public function takes the `owner` first and only ever sees that person's documents;
+someone else's document is simply NotFound.
 
 Run standalone to self-check:  python -m app.core.store
 """
@@ -28,12 +31,13 @@ from pathlib import Path
 from typing import Callable
 
 DEFAULT_DB = Path(__file__).resolve().parents[2] / "data" / "tabulens.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE documents (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, file BLOB NOT NULL,
   pages_total INTEGER NOT NULL, pages_read INTEGER NOT NULL,
-  page_images TEXT NOT NULL, created_at TEXT NOT NULL);
+  page_images TEXT NOT NULL, created_at TEXT NOT NULL, owner TEXT NOT NULL);
+CREATE INDEX documents_owner ON documents(owner);
 CREATE TABLE tables (
   id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   position INTEGER NOT NULL, page INTEGER NOT NULL,
@@ -45,6 +49,14 @@ CREATE TABLE corrections (
   table_id TEXT NOT NULL REFERENCES tables(id) ON DELETE CASCADE,
   key TEXT NOT NULL, place TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE INDEX corrections_table ON corrections(table_id);
+"""
+
+
+# Version 1 had no owners: what is saved there belongs to the person at this computer.
+LOCAL = "local"
+UPGRADE = f"""
+ALTER TABLE documents ADD COLUMN owner TEXT NOT NULL DEFAULT '{LOCAL}';
+CREATE INDEX documents_owner ON documents(owner);
 """
 
 
@@ -80,10 +92,10 @@ def _db(write: bool = False):
 
 
 def _create(con: sqlite3.Connection) -> None:
-    con.execute("BEGIN IMMEDIATE")                     # only one thread creates the schema
+    con.execute("BEGIN IMMEDIATE")                     # only one thread creates or upgrades it
     found = con.execute("PRAGMA user_version").fetchone()[0]
-    if found == 0:
-        for statement in SCHEMA.split(";"):
+    if found in (0, 1):
+        for statement in (UPGRADE if found else SCHEMA).split(";"):
             if statement.strip():
                 con.execute(statement)
         con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -133,21 +145,21 @@ def _items(con: sqlite3.Connection, document_id: str) -> list[dict]:
     return [_item(con, r) for r in rows.fetchall()]
 
 
-def get_document(document_id: str) -> dict:
+def get_document(owner: str, document_id: str) -> dict:
     with _db() as con:
         d = con.execute("SELECT id, name, pages_total, pages_read, page_images, created_at "
-                        "FROM documents WHERE id = ?", (document_id,)).fetchone()
+                        "FROM documents WHERE id = ? AND owner = ?", (document_id, owner)).fetchone()
         if d is None:
             raise NotFound("That document no longer exists.")
         return {**dict(d), "page_images": json.loads(d["page_images"]), "items": _items(con, document_id)}
 
 
-def list_documents() -> list[dict]:
+def list_documents(owner: str) -> list[dict]:
     """Newest first. Every table still waiting for a person is listed under its document."""
     with _db() as con:
         out = []
-        for d in con.execute("SELECT id, name, pages_total, created_at FROM documents "
-                             "ORDER BY created_at DESC, rowid DESC").fetchall():
+        for d in con.execute("SELECT id, name, pages_total, created_at FROM documents WHERE owner = ? "
+                             "ORDER BY created_at DESC, rowid DESC", (owner,)).fetchall():
             items = _items(con, d["id"])
             waiting = [{"index": i, "page": it["page"], "state": it["review"]["state"],
                         "reasons": it["review"]["reasons"], "unusual": len(it["analytics"]["anomalies"]),
@@ -158,20 +170,20 @@ def list_documents() -> list[dict]:
         return out
 
 
-def all_tables(document_id: str | None = None) -> list[dict]:
-    """Every saved table (or one document's), newest document first, for search."""
+def all_tables(owner: str, document_id: str | None = None) -> list[dict]:
+    """Every table this owner saved (or one document's), newest document first, for search."""
     with _db() as con:
-        where, args = ("WHERE id = ?", (document_id,)) if document_id else ("", ())
-        docs = con.execute(f"SELECT id, name FROM documents {where} ORDER BY created_at DESC, rowid DESC", args).fetchall()
+        where, args = ("AND id = ?", (owner, document_id)) if document_id else ("", (owner,))
+        docs = con.execute(f"SELECT id, name FROM documents WHERE owner = ? {where} ORDER BY created_at DESC, rowid DESC", args).fetchall()
         if document_id and not docs:
             raise NotFound("That document no longer exists.")
         return [{"document_id": d["id"], "document": d["name"], "index": i, "item": item}
                 for d in docs for i, item in enumerate(_items(con, d["id"]))]
 
 
-def get_file(document_id: str) -> tuple[str, bytes]:
+def get_file(owner: str, document_id: str) -> tuple[str, bytes]:
     with _db() as con:
-        d = con.execute("SELECT name, file FROM documents WHERE id = ?", (document_id,)).fetchone()
+        d = con.execute("SELECT name, file FROM documents WHERE id = ? AND owner = ?", (document_id, owner)).fetchone()
         if d is None:
             raise NotFound("That document no longer exists.")
         return d["name"], d["file"]
@@ -179,13 +191,14 @@ def get_file(document_id: str) -> tuple[str, bytes]:
 
 # ---------------------------------------------------------------- writing
 
-def save_document(name: str, data: bytes, doc: dict) -> str:
+def save_document(owner: str, name: str, data: bytes, doc: dict) -> str:
     """Save a fresh extraction (all or nothing) and return its id."""
     document_id = uuid.uuid4().hex
     with _db(write=True) as con:
-        con.execute("INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?)",
+        con.execute("INSERT INTO documents (id, name, file, pages_total, pages_read, page_images, created_at, owner) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (document_id, name, data, doc["pages_total"], doc["pages_read"],
-                     json.dumps(doc["page_images"]), _now()))
+                     json.dumps(doc["page_images"]), _now(), owner))
         for i, it in enumerate(doc["items"]):
             table = json.dumps(it["table"])
             assessment = json.dumps({k: v for k, v in it.items() if k not in ("page", "table")})
@@ -195,8 +208,9 @@ def save_document(name: str, data: bytes, doc: dict) -> str:
     return document_id
 
 
-def _locked(con: sqlite3.Connection, table_id: str, version: int) -> sqlite3.Row:
-    row = con.execute("SELECT * FROM tables WHERE id = ?", (table_id,)).fetchone()
+def _locked(con: sqlite3.Connection, owner: str, table_id: str, version: int) -> sqlite3.Row:
+    row = con.execute("SELECT t.* FROM tables t JOIN documents d ON d.id = t.document_id "
+                      "WHERE t.id = ? AND d.owner = ?", (table_id, owner)).fetchone()
     if row is None:
         raise NotFound("That table no longer exists.")
     if row["version"] != version:
@@ -208,14 +222,14 @@ def _reload(con: sqlite3.Connection, table_id: str) -> dict:
     return _item(con, con.execute("SELECT * FROM tables WHERE id = ?", (table_id,)).fetchone())
 
 
-def correct(table_id: str, version: int,
+def correct(owner: str, table_id: str, version: int,
             apply: Callable[[dict, dict], tuple[dict, dict]], assess: Callable[[dict], dict]) -> dict:
     """Apply one correction, re-check, log it and withdraw any sign-off, all in one step.
 
     apply(original, current) -> (new table, log entry);  assess(table) -> assessment
     """
     with _db(write=True) as con:
-        row = _locked(con, table_id, version)
+        row = _locked(con, owner, table_id, version)
         table, log = apply(json.loads(row["original"]), json.loads(row["current"]))
         if log["old"] != log["new"]:
             con.execute("UPDATE tables SET current = ?, assessment = ?, reviewed_at = NULL, "
@@ -227,18 +241,18 @@ def correct(table_id: str, version: int,
         return _reload(con, table_id)
 
 
-def set_reviewed(table_id: str, version: int, reviewed: bool) -> dict:
+def set_reviewed(owner: str, table_id: str, version: int, reviewed: bool) -> dict:
     with _db(write=True) as con:
-        _locked(con, table_id, version)
+        _locked(con, owner, table_id, version)
         con.execute("UPDATE tables SET reviewed_at = ?, version = version + 1 WHERE id = ?",
                     (_now() if reviewed else None, table_id))
         return _reload(con, table_id)
 
 
-def delete_document(document_id: str) -> None:
+def delete_document(owner: str, document_id: str) -> None:
     """Permanently delete a document with its tables and corrections."""
     with _db(write=True) as con:
-        if con.execute("DELETE FROM documents WHERE id = ?", (document_id,)).rowcount == 0:
+        if con.execute("DELETE FROM documents WHERE id = ? AND owner = ?", (document_id, owner)).rowcount == 0:
             raise NotFound("That document no longer exists.")
 
 
@@ -261,37 +275,37 @@ def _self_check() -> None:
 
             # Many threads opening a brand-new database at once.
             with ThreadPoolExecutor(8) as pool:
-                ids = list(pool.map(lambda i: save_document(f"{i}.pdf", secret, doc), range(8)))
-            assert len(set(ids)) == 8 and len(list_documents()) == 8
+                ids = list(pool.map(lambda i: save_document("me", f"{i}.pdf", secret, doc), range(8)))
+            assert len(set(ids)) == 8 and len(list_documents("me")) == 8
             for i in ids[1:]:
-                delete_document(i)
-            d = get_document(ids[0])
+                delete_document("me", i)
+            d = get_document("me", ids[0])
             assert d["page_images"] == {"2": "img"} and [i["page"] for i in d["items"]] == [2, 3]
-            assert get_file(ids[0])[1] == secret
-            assert [w["index"] for w in list_documents()[0]["waiting"]] == [0]
+            assert get_file("me", ids[0])[1] == secret
+            assert [w["index"] for w in list_documents("me")[0]["waiting"]] == [0]
 
             def change(to):
                 return lambda original, current: (
                     {"v": to}, {"key": "k", "where": "cell", "old": current["v"], "new": to})
 
             t = d["items"][0]
-            signed = set_reviewed(t["id"], 1, True)
-            assert signed["reviewed"] and signed["version"] == 2 and list_documents()[0]["waiting"] == []
-            one = correct(t["id"], 2, change("b"), lambda _: good)
+            signed = set_reviewed("me", t["id"], 1, True)
+            assert signed["reviewed"] and signed["version"] == 2 and list_documents("me")[0]["waiting"] == []
+            one = correct("me", t["id"], 2, change("b"), lambda _: good)
             assert not one["reviewed"] and one["table"] == {"v": "b"}                  # sign-off withdrawn
-            assert len(list_documents()[0]["waiting"]) == 1                            # corrected: needs sign-off
-            assert correct(t["id"], 3, change("b"), lambda _: good)["version"] == 3    # no change, no log
-            two = correct(t["id"], 3, change("c"), lambda _: good)
+            assert len(list_documents("me")[0]["waiting"]) == 1                            # corrected: needs sign-off
+            assert correct("me", t["id"], 3, change("b"), lambda _: good)["version"] == 3    # no change, no log
+            two = correct("me", t["id"], 3, change("c"), lambda _: good)
             assert two["corrections"] == [{"key": "k", "where": "cell", "from": "a", "to": "c"}], two
-            undone = correct(t["id"], 4, change("a"), lambda _: todo)
+            undone = correct("me", t["id"], 4, change("a"), lambda _: todo)
             assert undone["corrections"] == []
             with _db() as con:
                 assert con.execute("SELECT COUNT(*) FROM corrections").fetchone()[0] == 3       # log keeps all
                 assert json.loads(con.execute("SELECT original FROM tables WHERE id = ?",
                                               (t["id"],)).fetchone()[0]) == {"v": "a"}
 
-            for stale in (lambda: correct(t["id"], 1, change("x"), lambda _: good),
-                          lambda: set_reviewed(t["id"], 1, True)):
+            for stale in (lambda: correct("me", t["id"], 1, change("x"), lambda _: good),
+                          lambda: set_reviewed("me", t["id"], 1, True)):
                 try:
                     stale()
                 except Conflict:
@@ -301,32 +315,59 @@ def _self_check() -> None:
             def failing(_):
                 raise ValueError("assessment failed")
             try:
-                correct(t["id"], 5, change("x"), failing)
+                correct("me", t["id"], 5, change("x"), failing)
             except ValueError:
                 pass
-            assert get_document(ids[0])["items"][0] == undone                          # nothing half-saved
+            assert get_document("me", ids[0])["items"][0] == undone                          # nothing half-saved
+
+            # Someone else sees nothing and can change nothing.
+            save_document("other", "theirs.pdf", b"x", doc)
+            assert len(list_documents("other")) == 1 and [x["id"] for x in list_documents("me")] == [ids[0]]
+            assert {x["document_id"] for x in all_tables("me")} == {ids[0]}
+            for refused in (lambda: get_document("other", ids[0]), lambda: get_file("other", ids[0]),
+                            lambda: all_tables("other", ids[0]), lambda: delete_document("other", ids[0]),
+                            lambda: set_reviewed("other", t["id"], 5, True),
+                            lambda: correct("other", t["id"], 5, change("x"), lambda _: good)):
+                try:
+                    refused()
+                except NotFound:
+                    continue
+                raise AssertionError("someone else's document was reached")
+            assert get_document("me", ids[0])["items"][0] == undone
+            delete_document("other", list_documents("other")[0]["id"])
 
             # Two tabs saving at the same moment: exactly one wins.
             def race(v):
                 try:
-                    correct(t["id"], 5, change(v), lambda _: good)
+                    correct("me", t["id"], 5, change(v), lambda _: good)
                     return True
                 except Conflict:
                     return False
             with ThreadPoolExecutor(2) as pool:
                 assert sorted(pool.map(race, ["p", "q"])) == [False, True]
 
-            delete_document(ids[0])
+            delete_document("me", ids[0])
             with _db() as con:
                 for name in ("documents", "tables", "corrections"):
                     assert con.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0] == 0, name
             assert b"SECRET-FILE-CONTENT" not in path.read_bytes()                     # really erased
             for gone in (get_document, get_file, delete_document):
                 try:
-                    gone(ids[0])
+                    gone("me", ids[0])
                 except NotFound:
                     continue
                 raise AssertionError("a deleted document was found")
+
+            # A database from before owners keeps its documents, for the person at this computer.
+            old = Path(tmp) / "old.db"
+            os.environ["TABULENS_DB"] = str(old)
+            con = sqlite3.connect(old)
+            con.executescript(SCHEMA.replace(", owner TEXT NOT NULL", "").replace("CREATE INDEX documents_owner ON documents(owner);", "")
+                              + "INSERT INTO documents VALUES ('a', 'old.pdf', x'00', 1, 1, '{}', 'then'); PRAGMA user_version = 1;")
+            con.close()
+            with ThreadPoolExecutor(8) as pool:                                        # opened by many threads at once
+                assert all(len(x) == 1 for x in pool.map(list_documents, [LOCAL] * 8))
+            assert list_documents("me") == [] and get_file(LOCAL, "a") == ("old.pdf", b"\0")
         finally:
             os.environ.pop("TABULENS_DB")
             if before is not None:

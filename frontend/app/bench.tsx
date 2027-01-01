@@ -4,12 +4,11 @@
 // list of problems and one place that explains, and corrects, the selected number.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { excelUrl, fileUrl } from "@/lib/api";
 import {
   LINE_FIELDS, TOTAL_FIELDS, cellLabel, coverageText, factsOf, findings, isShaded, nameState, pageMarks, signOffText, tableState,
   type CellState, type Mark, type Problem, type TableState, rowLabel } from "@/lib/status";
 import type { Doc, Item } from "@/lib/types";
-import { ConfirmDialog, Icon, type IconName } from "./components";
+import { ConfirmDialog, Icon, type DownloadFormat, type IconName } from "./components";
 
 const PROBLEM: Record<Problem["kind"], { icon: IconName; tone: string; name: string }> = {
   failed: { icon: "alert", tone: "fail", name: "Check fails" },
@@ -408,7 +407,7 @@ export function Bench({ doc, index, next, saving, stale, notice, error, onCorrec
   doc: Doc; index: number; next: string | null; saving: boolean; stale: boolean; notice: string | null; error: string | null;
   onCorrect: (item: Item, key: string, value: string) => Promise<boolean>;
   onReviewed: (item: Item, reviewed: boolean) => void;
-  onDownload: (index: number, format: "json" | "csv") => void; onRetry: () => void;
+  onDownload: (index: number, format: DownloadFormat) => void; onRetry: () => void;
 }) {
   const item = doc.items[index];
   const s = useMemo(() => tableState(item), [item]);
@@ -551,13 +550,13 @@ export function Bench({ doc, index, next, saving, stale, notice, error, onCorrec
         <details className="more">
           <summary>Downloads</summary>
           <ul className="files">
-            <li><a className="text-btn" href={excelUrl(doc.id)}>Excel file</a>
+            <li><button type="button" className="text-btn" onClick={() => onDownload(index, "excel")}>Excel file</button>
               Every table in this document, with problems and corrections in colour.</li>
             <li><button type="button" className="text-btn" onClick={() => onDownload(index, "json")}>Full record (JSON)</button>
               Includes the checks, corrections and sign-off.</li>
             <li><button type="button" className="text-btn" onClick={() => onDownload(index, "csv")}>Table only (CSV)</button>
               Leaves out every warning, check and sign-off.</li>
-            <li><a className="text-btn" href={fileUrl(doc.id)}>Original file</a> The file you added, unchanged.</li>
+            <li><button type="button" className="text-btn" onClick={() => onDownload(index, "file")}>Original file</button> The file you added, unchanged.</li>
           </ul>
         </details>
       </div>

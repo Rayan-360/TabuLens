@@ -16,7 +16,9 @@ an item is    {"id", "version", "page", "table", "validation", "review", "analyt
                "suggestions", "corrections", "reviewed", "reviewed_at"}.
 An out-of-date "version" gets 409: the table changed since the client loaded it.
 
-There are no logins: this is a single-user app for one computer. Requests from other
+Every document has an owner (current_user), and nobody else can reach it: they get 404.
+With SUPABASE_URL set, people sign in (see auth.py); without it, everyone is the
+person at this computer. Requests from other
 websites (Origin) or through another host name (DNS rebinding) are refused, because
 saved documents would otherwise be reachable from any page open in the browser.
 
@@ -29,17 +31,18 @@ import logging
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import PurePath
+from typing import Annotated
 from urllib.parse import quote
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.core import analytics, ask, corrections, excel, local_extractor, overview, reasoner, review, store, suggest, table_reasoner
+from app.core import analytics, ask, auth, corrections, excel, local_extractor, overview, reasoner, review, store, suggest, table_reasoner
 
 load_dotenv()  # reads backend/.env
 
@@ -80,6 +83,19 @@ def _conflict(_request: Request, e: store.Conflict):
     return JSONResponse({"detail": str(e)}, 409)
 
 
+def current_user(authorization: Annotated[str | None, Header()] = None) -> str:
+    """Whose documents this request may see. Every address except /health needs it."""
+    try:
+        return auth.owner(authorization)
+    except auth.NotSignedIn as e:
+        raise HTTPException(401, str(e))
+    except auth.CannotCheck as e:
+        raise HTTPException(503, str(e))
+
+
+User = Annotated[str, Depends(current_user)]
+
+
 # ---------------------------------------------------------------- reading and checking
 
 def _assess(table: dict) -> dict:
@@ -109,7 +125,7 @@ def health():
 
 
 @app.post("/extract")
-async def extract(file: UploadFile = File(...)):
+async def extract(user: User, file: UploadFile = File(...)):
     data = await file.read()
     if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(413, f"File is larger than {MAX_UPLOAD_MB} MB.")
@@ -126,8 +142,8 @@ async def extract(file: UploadFile = File(...)):
     name = PurePath((file.filename or "").replace("\\", "/")).name
     name = "".join(ch for ch in name if ch.isprintable())[:200] or "document"
     try:
-        document_id = await run_in_threadpool(store.save_document, name, data, doc)
-        return await run_in_threadpool(store.get_document, document_id)
+        document_id = await run_in_threadpool(store.save_document, user, name, data, doc)
+        return await run_in_threadpool(store.get_document, user, document_id)
     except Exception:
         log.exception("saving failed")
         raise HTTPException(500, "The document was read, but it could not be saved. Check the disk space and try again.")
@@ -136,24 +152,24 @@ async def extract(file: UploadFile = File(...)):
 # ---------------------------------------------------------------- saved documents
 
 @app.get("/documents")
-def list_documents():
-    return store.list_documents()
+def list_documents(user: User):
+    return store.list_documents(user)
 
 
 @app.get("/documents/{document_id}")
-def get_document(document_id: str):
-    return store.get_document(document_id)
+def get_document(user: User, document_id: str):
+    return store.get_document(user, document_id)
 
 
 @app.get("/documents/{document_id}/overview")
-def get_overview(document_id: str, compare_with: str | None = None):
+def get_overview(user: User, document_id: str, compare_with: str | None = None):
     """Key figures, facts and warnings for the whole document, worked out from its saved tables now."""
-    return overview.build(store.all_tables(document_id), store.all_tables(compare_with) if compare_with else None)
+    return overview.build(store.all_tables(user, document_id), store.all_tables(user, compare_with) if compare_with else None)
 
 
 @app.get("/documents/{document_id}/file")
-def get_file(document_id: str):
-    name, data = store.get_file(document_id)
+def get_file(user: User, document_id: str):
+    name, data = store.get_file(user, document_id)
     # Always a download, never shown in the browser: an uploaded file is untrusted.
     return Response(data, media_type="application/octet-stream", headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}",
@@ -161,8 +177,8 @@ def get_file(document_id: str):
 
 
 @app.get("/documents/{document_id}/excel")
-def get_excel(document_id: str):
-    tables = store.all_tables(document_id)
+def get_excel(user: User, document_id: str):
+    tables = store.all_tables(user, document_id)
     name = PurePath(tables[0]["document"]).stem if tables else "document"
     return Response(excel.build(tables, overview.build(tables)["figures"]),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -170,8 +186,8 @@ def get_excel(document_id: str):
 
 
 @app.delete("/documents/{document_id}", status_code=204)
-def delete_document(document_id: str):
-    store.delete_document(document_id)
+def delete_document(user: User, document_id: str):
+    store.delete_document(user, document_id)
 
 
 # ---------------------------------------------------------------- human review
@@ -188,18 +204,18 @@ class ReviewedIn(BaseModel):
 
 
 @app.post("/tables/{table_id}/corrections")
-def correct(table_id: str, body: CorrectionIn):
+def correct(user: User, table_id: str, body: CorrectionIn):
     """Correct one cell of the SAVED table and re-check it. No GPU, so it is instant."""
     try:
-        return store.correct(table_id, body.version,
+        return store.correct(user, table_id, body.version,
                              partial(corrections.apply, key=body.key, value=body.value), _assess)
     except ValueError as e:
         raise HTTPException(422, str(e))
 
 
 @app.put("/tables/{table_id}/reviewed")
-def set_reviewed(table_id: str, body: ReviewedIn):
-    return store.set_reviewed(table_id, body.version, body.reviewed)
+def set_reviewed(user: User, table_id: str, body: ReviewedIn):
+    return store.set_reviewed(user, table_id, body.version, body.reviewed)
 
 
 # ---------------------------------------------------------------- questions
@@ -211,6 +227,6 @@ class AskIn(BaseModel):
 
 
 @app.post("/ask")
-def ask_question(body: AskIn):
+def ask_question(user: User, body: AskIn):
     """The local model only chooses rows; every number is copied from the saved tables."""
-    return ask.answer(body.question, partial(store.all_tables, body.document_id), previous=body.previous)
+    return ask.answer(body.question, partial(store.all_tables, user, body.document_id), previous=body.previous)

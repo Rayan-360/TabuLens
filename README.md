@@ -31,8 +31,8 @@ Everything runs on your own computer. No API key is needed.
 | **A document** | The source page beside its table. Select a total to see the numbers behind it (Proof view), correct a number, or sign off |
 | **Ask** | The answer beside its row in the table and its source page |
 
-**Colours:** Mono (black and white, the default) or Slate, each in light, dark, or following
-your system. Your choice is remembered. Animations are off if your system asks for reduced
+**Colours:** Mono (black and white, the default) or Slate, each in light or dark. Until you
+choose, it matches your system. Your choice is remembered. Animations are off if your system asks for reduced
 motion. Red means a failed check or a delete, and amber means it needs a look. Nothing is
 green, because neither a passing check nor a sign-off proves that a number is right.
 
@@ -75,12 +75,17 @@ Ollama. Everything else works without it. `TABULENS_MODEL` selects another local
 
 Settings can go in `backend/.env`; see `backend/.env.example`.
 
+**Sign-in (optional).** With a [Supabase](https://supabase.com) project, people sign in with Google or email, or look around as a guest, and
+each sees only their own documents. In Supabase, turn on Google and anonymous sign-ins and set the Site URL to
+`http://localhost:3000`. Put the project's address in `backend/.env`, and its address and publishable key in
+`frontend/.env.local` (see the two example files). Set both or neither. Without them there is no sign-in.
+
 ## Saved documents and privacy
 
 Documents are saved in `backend/data/tabulens.db` (SQLite), which git ignores. Set
 `TABULENS_DB` to keep it somewhere else. To back it up, stop the backend and copy the file.
 
-**The database is not encrypted and the app has no logins**, so do not use it for
+**The database is not encrypted, and sign-in is off unless you set it up**, so do not use it for
 confidential documents. The backend refuses requests from other websites. Keep it on
 localhost and do not expose it to a network.
 

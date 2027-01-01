@@ -4,7 +4,7 @@
 // facts worked out from its tables, with another document beside it if one is chosen.
 
 import { useEffect, useState } from "react";
-import { excelUrl, getOverview } from "@/lib/api";
+import { downloadDocument, getOverview } from "@/lib/api";
 import type { DocSummary, Figure, FigurePoint, Overview } from "@/lib/types";
 import { Icon, Skeleton } from "./components";
 
@@ -126,13 +126,14 @@ export function AnalyticsPage({ docs, documentId, otherId }: { docs: DocSummary[
   const other = docs.find((d) => d.id === otherId && d.id !== doc?.id);
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const failed = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const id = doc?.id, otherKey = other?.id;
   useEffect(() => {
     if (!id) return;
     let outdated = false;                                       // ignore the answer if another was chosen
     setData(null); setError(null);
     getOverview(id, otherKey ?? null).then((o) => { if (!outdated) setData(o); })
-      .catch((e) => { if (!outdated) setError(e instanceof Error ? e.message : String(e)); });
+      .catch((e) => { if (!outdated) failed(e); });
     return () => { outdated = true; };
   }, [id, otherKey]);
 
@@ -146,7 +147,7 @@ export function AnalyticsPage({ docs, documentId, otherId }: { docs: DocSummary[
   const open = data ? data.conflicts.length + data.warnings.length : 0;
   return (
     <div className="analytics">
-      <div className="title row"><h1>Analytics</h1><a className="btn quiet" href={excelUrl(doc.id)}>Download Excel</a></div>
+      <div className="title row"><h1>Analytics</h1><button type="button" className="btn quiet" onClick={() => downloadDocument(doc, "excel").catch(failed)}>Download Excel</button></div>
       <div className="choose">
         <label><span>Document</span><select value={doc.id} onChange={(e) => go(e.target.value, e.target.value === otherKey ? "" : otherKey ?? "")}>{docs.map(option)}</select></label>
         {docs.length > 1 && (

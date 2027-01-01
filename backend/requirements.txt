@@ -3,6 +3,7 @@ fastapi==0.115.6
 uvicorn[standard]==0.30.6
 python-multipart==0.0.20
 python-dotenv==1.0.1
+PyJWT[crypto]==2.13.0
 
 # Reading (app/core/tatr_extractor.py): Table Transformer + TrOCR.
 # Install torch and torchvision with CUDA first, from https://pytorch.org (pick your CUDA version).

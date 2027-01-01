@@ -1,6 +1,7 @@
 // Single seam between UI and backend. If the backend later goes async (job
 // submit + poll), only this file changes.
 
+import { signedInHeader } from "./auth";
 import type { AskResult, Doc, DocSummary, Item, Overview } from "./types";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -9,10 +10,11 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const who = await signedInHeader();
   let res: Response;
   try {
-    res = await fetch(`${BASE}${path}`, { cache: "no-store", ...init });
+    res = await fetch(`${BASE}${path}`, { cache: "no-store", ...init, headers: { ...init?.headers, ...who } });
   } catch {
     throw new ApiError("Can’t connect to TabuLens.", 0);
   }
@@ -20,6 +22,11 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     const body = await res.json().catch(() => ({}));
     throw new ApiError(typeof body.detail === "string" ? body.detail : `Request failed (${res.status})`, res.status);
   }
+  return res;
+}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await request(path, init);
   return res.status === 204 ? (undefined as T) : res.json();
 }
 
@@ -36,9 +43,20 @@ export function submitDocument(file: File): Promise<Doc> {
 export const listDocuments = () => call<DocSummary[]>("/documents");
 export const getDocument = (id: string) => call<Doc>(`/documents/${encodeURIComponent(id)}`);
 export const deleteDocument = (id: string) => call<void>(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
-export const fileUrl = (id: string) => `${BASE}/documents/${encodeURIComponent(id)}/file`;
 
-export const excelUrl = (id: string) => `${BASE}/documents/${encodeURIComponent(id)}/excel`;
+/** Save something as a file on the visitor's computer. */
+export function download(name: string, content: BlobPart, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  Object.assign(document.createElement("a"), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);          // some browsers still need it just after the click
+}
+
+/** The original file, or every table as Excel. Fetched, because a plain link cannot say who is asking. */
+export async function downloadDocument(doc: { id: string; name: string }, what: "file" | "excel") {
+  const res = await request(`/documents/${encodeURIComponent(doc.id)}/${what}`);
+  const name = what === "file" ? doc.name : `${doc.name.replace(/\.[^.]+$/, "")}.xlsx`;
+  download(name, await res.blob(), "application/octet-stream");
+}
 
 /** Key figures, facts and warnings for a whole document, with another beside it if given. */
 export const getOverview = (id: string, compareWith: string | null) =>
