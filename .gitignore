@@ -5,6 +5,9 @@ __pycache__/
 venv/
 backend/.env
 
+# the trained text reader: too big for git
+backend/models/
+
 # saved documents: private, never commit
 backend/data/
 *.db

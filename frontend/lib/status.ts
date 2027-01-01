@@ -84,7 +84,7 @@ function finish(item: Item, cells: Map<string, CellState>, numbers: CellState[] 
     if (cell) cell.low = l.confidence;
     const read = cell?.value ? ` was read as ${cell.value}` : " could not be read";
     problems.push({ id: `low-${l.key}`, kind: "low", key: l.key,
-      text: `${cell?.where ?? "A number"}${read} (${Math.round(l.confidence * 100)}% reading confidence).` });
+      text: `${cell?.where ?? "A number"}${read}. Compare it with the source.` });
   }
   unusual.forEach((u, i) => {
     if (u.key) cells.get(u.key)?.unusual.push(u.text);

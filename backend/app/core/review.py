@@ -16,7 +16,9 @@ from __future__ import annotations
 
 from app.core.structurer import parse_number
 
-LOW_CONFIDENCE = 0.85    # below this, a number is worth a human look
+LOW_CONFIDENCE = 0.98    # below this, a number is worth a human look
+# Chosen on 300 practice tables with our own reader, which is sure of itself even when wrong:
+# 0.98 marks 20 of its 72 wrong numbers and 1.7% of the right ones (0.85: 10 and 0.2%).
 MAX_LISTED = 5           # cells named in a reason; the rest are counted
 
 

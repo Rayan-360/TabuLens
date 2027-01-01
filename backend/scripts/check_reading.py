@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from app.core.tatr_extractor import clean_cell, _tight, Box, _column_lines, _split_number_rows, _table_ink, _voted_rows
+from app.core.tatr_extractor import clean_cell, _tight, Box, _column_lines, _split_number_rows, _table_ink, _voted_rows, _without_specks
 from app.core.tatr_extractor import _line_pictures as line_pictures  # noqa: E402
 
 
@@ -53,6 +53,13 @@ for x in range(50, 390, 8):
     d.rectangle((x, 16, x + 1, 17), fill="black")
 [out] = _line_pictures(im)
 assert ink(out) == 3 * 6 * 12 and out.width < 40
+
+# In small print a thin "1" has as little ink as a speck, but it is as tall as the other text.
+mask = np.zeros((60, 60), dtype=bool)
+mask[5:13, 5:20] = mask[25:33, 10] = mask[45:48, 10:13] = True            # a number, a "1", a speck
+lines = [(0, 0, 5, 13), (1, 0, 25, 33), (2, 0, 45, 48)]
+assert _without_specks(mask, [(0, 60)], lines) == lines[:2]
+assert _without_specks(mask, [(0, 60)], lines[2:]) == [], "nothing to compare a speck with"
 
 # A cell with nothing but dots is empty; a lone dash is not.
 im, d = page()

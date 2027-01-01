@@ -20,6 +20,8 @@ Run on one image:
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 import re
 import statistics
@@ -27,6 +29,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Callable
 
 os.environ.setdefault("USE_TF", "0")  # PyTorch only; skip TensorFlow if it's installed
@@ -35,9 +38,13 @@ import torch
 from PIL import Image, ImageFilter, ImageOps
 from torchvision import transforms
 
+log = logging.getLogger("tabulens")
+
 DETECTION_MODEL = "microsoft/table-transformer-detection"
 STRUCTURE_MODEL = "microsoft/table-structure-recognition-v1.1-all"
 OCR_MODEL = "microsoft/trocr-base-printed"
+# OCR_MODEL trained further on financial tables (scripts/train_reader.py). Too big for git; without it, OCR_MODEL reads.
+READER = Path(__file__).resolve().parents[2] / "models" / "reader"
 
 DETECT_THRESHOLD = 0.7   # min score for a detected table
 STRUCT_THRESHOLD = 0.5   # min score for a row / column
@@ -69,7 +76,9 @@ def _models():
     det = TableTransformerForObjectDetection.from_pretrained(DETECTION_MODEL).to(DEVICE).eval()
     struct = TableTransformerForObjectDetection.from_pretrained(STRUCTURE_MODEL).to(DEVICE).eval()
     ocr_proc = TrOCRProcessor.from_pretrained(OCR_MODEL)
-    ocr = VisionEncoderDecoderModel.from_pretrained(OCR_MODEL).to(DEVICE).eval()
+    own = (READER / "model.safetensors").exists()
+    log.info("text reader: %s", READER if own else OCR_MODEL)
+    ocr = VisionEncoderDecoderModel.from_pretrained(READER if own else OCR_MODEL).to(DEVICE).eval()
     # The checkpoint ships with this off, which recomputes the whole text for every new token.
     # Same output, about three times faster.
     ocr.config.decoder.use_cache = ocr.generation_config.use_cache = True
@@ -525,6 +534,17 @@ def _tight(ink, x0: float, y0: float, x1: float, y1: float) -> list[int] | None:
     return [x0 + int(across[0]), y0 + int(down[0]), x0 + int(across[-1]) + 1, y0 + int(down[-1]) + 1]
 
 
+def _without_specks(ink, spans: list[tuple[int, int]],
+                    lines: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+    """The lines (row, column, top, bottom) that hold text.
+
+    A speck has little ink. So has a thin "1" in small print, but it is as tall as the text around it.
+    """
+    amounts = [ink[top:bottom, slice(*spans[c])].sum() for _, c, top, bottom in lines]
+    tall = 0.8 * statistics.median([b - a for (_, _, a, b), n in zip(lines, amounts) if n >= 12] or [math.inf])
+    return [line for line, n in zip(lines, amounts) if n >= 12 or line[3] - line[2] >= tall]
+
+
 TextFn = Callable[[tuple[float, float, float, float]], "str | None"]
 
 
@@ -571,21 +591,15 @@ def _read_crop(crop: Image.Image, text_fn: TextFn | None = None,
         text_fn = None                             # a scan with only a typed footer: read the picture instead
 
     pictures, owners = [], []                                    # owner: (row, column, top, bottom)
-    kept = set()
-    for c, (x0, x1) in enumerate(spans):
-        if x1 - x0 < 4:
-            continue
-        for r, lines in enumerate(_column_lines(ink[:, x0:x1], row_spans)):
-            if lines:
-                kept.add(r)
-            for top, bottom in lines:
-                y0, y1 = max(0, top - 1), min(crop.height, bottom + 1)
-                line_ink = ink[y0:y1, x0:x1]
-                if line_ink.sum() < 12:                          # specks, no text
-                    continue
-                found = _line_pictures(crop.crop((x0, y0, x1, y1)), line_ink)
-                pictures += found
-                owners += [(r, c, top, bottom)] * len(found)
+    lines = [(r, c, top, bottom) for c, (x0, x1) in enumerate(spans) if x1 - x0 >= 4
+             for r, found in enumerate(_column_lines(ink[:, x0:x1], row_spans)) for top, bottom in found]
+    kept = {line[0] for line in lines}
+    for owner in _without_specks(ink, spans, lines):
+        r, c, top, bottom = owner
+        (x0, x1), y0, y1 = spans[c], max(0, top - 1), min(crop.height, bottom + 1)
+        found = _line_pictures(crop.crop((x0, y0, x1, y1)), ink[y0:y1, x0:x1])
+        pictures += found
+        owners += [owner] * len(found)
 
     heights = [bottom - top for _, _, top, bottom in dict.fromkeys(owners)]
     small = bool(heights) and statistics.median(heights) < MIN_TEXT_HEIGHT

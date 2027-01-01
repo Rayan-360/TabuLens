@@ -64,6 +64,10 @@ npm run dev              # http://localhost:3000
 
 The website only opens on this computer.
 
+**A better text reader (optional).** `backend/scripts/train_reader.py` trains the text reader further on lines cut
+from financial tables (`reader_tables.py`, then `reader_data.py`; `train_reader_colab.ipynb` runs it on Google Colab).
+Put the finished `reader` folder in `backend/models/`, and the app uses it. Without it, Microsoft's TrOCR reads the text.
+
 **Questions (optional).** Install [Ollama](https://ollama.com/download), then run
 `ollama pull granite4:3b` (2.1 GB). To be sure nothing can use Ollama's cloud, put
 `{"disable_ollama_cloud": true}` in `.ollama/server.json` in your home folder and restart

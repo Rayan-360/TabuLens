@@ -206,7 +206,6 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
       </div>
     );
   }
-  const g = item.table.kind === "generic" ? item.table.confidence?.[Number(cell.key.split(":")[0])]?.[Number(cell.key.split(":")[1])] : undefined;
   const isName = !s.cells.has(cell.key);
   const causes = cell.fix ? [] : cell.causes;
   const link = (key: string) => {
@@ -242,7 +241,7 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
             ))}</ul>
           </div>
         )}
-        {cell.low !== null && <p className="warn"><Icon name="eye" /> Hard to read ({Math.round(cell.low * 100)}% reading confidence).</p>}
+        {cell.low !== null && <p className="warn"><Icon name="eye" /> Hard to read. Compare it with the source.</p>}
         {cell.unusual.map((text, i) => <p key={i} className="warn"><Icon name="spike" /> {text} Unusual values can be correct.</p>)}
         {cell.original !== null && <p><Icon name="pencil" /> Corrected. It was first read as <b className="num">{cell.original || "nothing"}</b>.</p>}
         {cell.proofs.map((p, i) => (
@@ -257,8 +256,6 @@ function Evidence({ item, s, cell, saving, notice, error, onSelect, onSave, onCl
           )}</p>
         ))}
         {isShaded(s, cell.key) && <p>Not checked. Compare it with the source.</p>}
-        {item.table.source !== "pdf-text" && cell.original === null && cell.low === null && g !== undefined && cell.value &&
-          <p className="quiet">Reading confidence: {Math.round(g * 100)}%</p>}
       </div>
       {item.reviewed
         ? <p className="quiet"><Icon name="lock" /> Locked. Undo the sign-off to change this {isName ? "name" : "number"}.</p>

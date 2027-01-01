@@ -87,7 +87,7 @@ test("problems are listed once: failures, then hard to read, then unusual", () =
   }));
   assert.deepEqual(s.problems.map((p) => [p.kind, p.key]), [["failed", "3:1"], ["low", "1:1"], ["unusual", "2:1"]]);
   assert.equal(s.problems[0].text, "Fails. 'Cash' was hard to read.");
-  assert.equal(s.problems[1].text, "Cash · 2025 was read as 10 (60% reading confidence).");
+  assert.equal(s.problems[1].text, "Cash · 2025 was read as 10. Compare it with the source.");
   assert.equal(s.cells.get("2:2").original, "41");
   assert.match(cellLabel(s.cells.get("2:2")), /corrected from 41/);
 });
@@ -132,7 +132,7 @@ test("invoice: numbers that could not be read prove nothing", () => {
   }));
   assert.equal(s.checksRun, false);
   assert.equal(s.coverage.covered, 0);
-  assert.equal(s.problems[0].text, "Desk · Quantity could not be read (0% reading confidence).");
+  assert.equal(s.problems[0].text, "Desk · Quantity could not be read. Compare it with the source.");
   assert.equal(s.problems[1].key, "extra:0:amount");
 });
 
